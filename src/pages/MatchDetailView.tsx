@@ -13,6 +13,8 @@ import {
   analyzeMarkets,
   detectValueBets,
   generateRadarPredictions,
+  isAboveMinHitRate,
+  MAX_REASONABLE_MARKET_PROB,
   MIN_MARKET_ODDS
 } from '../engines/statisticalEngine';
 import { NextCardPredictionCard } from '../components/NextCardPredictionCard';
@@ -63,17 +65,31 @@ export const MatchDetailView: React.FC<{
   const allMarkets = useMemo(() => analyzeMarkets(match), [match]);
   const eligibleMarkets = useMemo(
     () =>
-      allMarkets.filter(
-        (m) => m.confidence !== 'Baja' && m.fairOdds >= MIN_MARKET_ODDS
-      ),
+      allMarkets
+        .filter(
+          (m) =>
+            m.confidence !== 'Baja' &&
+            isAboveMinHitRate(m.modelProbability) &&
+            m.modelProbability <= MAX_REASONABLE_MARKET_PROB &&
+            (m.realDecimalOdds == null || m.realDecimalOdds >= MIN_MARKET_ODDS)
+        )
+        .sort((a, b) => b.modelProbability - a.modelProbability),
     [allMarkets]
   );
 
   const valueBets = useMemo(
     () =>
-      detectValueBets(match, allMarkets.filter((m) => m.confidence !== 'Baja')).filter(
-        (v) => v.confidence !== 'Baja' && v.realDecimalOdds >= MIN_MARKET_ODDS
-      ),
+      detectValueBets(match, allMarkets.filter((m) => m.confidence !== 'Baja'))
+        .filter(
+          (v) =>
+            v.confidence !== 'Baja' &&
+            isAboveMinHitRate(v.modelProbability) &&
+            v.realDecimalOdds >= MIN_MARKET_ODDS
+        )
+        .sort(
+          (a, b) =>
+            b.modelProbability - a.modelProbability || b.expectedValue - a.expectedValue
+        ),
     [match, allMarkets]
   );
 
@@ -317,7 +333,7 @@ export const MatchDetailView: React.FC<{
       )}
 
       <div className="display" style={{ fontSize: 16, fontWeight: 700 }}>
-        Mercados Analizados (Confianza Media/Alta • Cuota ≥ 1.50)
+        Mercados Analizados (&gt; 65% Acierto • Mayor a Menor)
       </div>
       <div className="cards-grid-2">
         {eligibleMarkets.map((m) => (

@@ -248,9 +248,9 @@ export const RadarPredictionCard: React.FC<{
 }> = ({ prediction, onLogPrediction }) => {
   const pct = Math.round(prediction.probability * 100);
   const accent =
-    prediction.confidence === 'Alta'
+    pct >= 75
       ? 'var(--neon-green)'
-      : prediction.confidence === 'Media'
+      : pct > 65
         ? 'var(--cyan)'
         : 'var(--amber)';
 
@@ -300,7 +300,7 @@ export const RadarPredictionCard: React.FC<{
           Próximos {prediction.window} min
         </span>
         <span className="pill" style={{ background: 'rgba(255,255,255,0.06)', color: accent }}>
-          Confianza: {prediction.confidence}
+          {pct}% Acierto est.
         </span>
       </div>
 
@@ -342,9 +342,10 @@ export const ValueBetCard: React.FC<{
   opportunity: ValueBetOpportunity;
   onLogValueBet: () => void;
 }> = ({ opportunity, onLogValueBet }) => {
-  const isHigh = opportunity.confidence === 'Alta';
-  const accent = isHigh ? 'var(--neon-green)' : 'var(--cyan)';
-  const confLabel = isHigh ? 'CONFIANZA ALTA' : 'CONFIANZA MEDIA';
+  const hitPct = Math.round(opportunity.modelProbability * 100);
+  const isTopTier = hitPct >= 75;
+  const accent = isTopTier ? 'var(--neon-green)' : 'var(--cyan)';
+  const hitLabel = `${hitPct}% ACIERTO`;
 
   return (
     <div
@@ -377,8 +378,8 @@ export const ValueBetCard: React.FC<{
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
         <span className="pill" style={{ color: accent, background: 'rgba(255,255,255,0.06)', border: `1px solid ${accent}` }}>
-          {isHigh ? <CheckCircle2 size={13} color={accent} /> : <Speed size={13} color={accent} />}
-          {confLabel}
+          {isTopTier ? <CheckCircle2 size={13} color={accent} /> : <Speed size={13} color={accent} />}
+          {hitLabel}
         </span>
         <span className="pill" style={{ color: 'var(--neon-green)', background: 'var(--deep-emerald)' }}>
           Cuota ≥ 1.50
@@ -457,10 +458,11 @@ export const MarketAnalysisCard: React.FC<{
   onLogMarket: () => void;
   onOpenMatch: () => void;
 }> = ({ market, onLogMarket, onOpenMatch }) => {
+  const hitPct = Math.round(market.modelProbability * 100);
   const accent =
-    market.confidence === 'Alta'
+    hitPct >= 75
       ? 'var(--neon-green)'
-      : market.confidence === 'Media'
+      : hitPct > 65
         ? 'var(--cyan)'
         : 'var(--amber)';
 
@@ -476,8 +478,8 @@ export const MarketAnalysisCard: React.FC<{
           </div>
         </div>
 
-        <span className="pill" style={{ fontSize: 16, color: accent, background: 'rgba(255,255,255,0.06)' }}>
-          {Math.round(market.modelProbability * 100)}%
+        <span className="pill" style={{ fontSize: 15, color: accent, background: 'rgba(255,255,255,0.06)', border: `1px solid ${accent}` }}>
+          {hitPct}% Acierto
         </span>
       </div>
 
@@ -485,9 +487,11 @@ export const MarketAnalysisCard: React.FC<{
         <span className="pill" style={{ color: 'var(--cyan)', background: 'var(--deep-cyan)' }}>
           Cuota justa: {market.fairOdds.toFixed(2)}
         </span>
-        <span className="pill" style={{ color: accent, background: 'rgba(255,255,255,0.06)' }}>
-          Confianza: {market.confidence}
-        </span>
+        {market.realDecimalOdds != null && (
+          <span className="pill" style={{ color: 'var(--neon-green)', background: 'var(--deep-emerald)' }}>
+            Cuota casa: {market.realDecimalOdds.toFixed(2)}
+          </span>
+        )}
       </div>
 
       <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 12, color: 'var(--slate)' }}>

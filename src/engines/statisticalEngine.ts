@@ -17,6 +17,11 @@ import { analyzeNextCard, detectDisciplinaryAlerts } from './nextCardEngine';
 
 export const MIN_VALUE_BET_EV = 0.03;
 export const MIN_MARKET_ODDS = 1.5;
+export const MIN_HIT_PROBABILITY = 0.65;
+export const MAX_REASONABLE_MARKET_PROB = 0.9;
+
+export const isAboveMinHitRate = (probability: number): boolean =>
+  probability > MIN_HIT_PROBABILITY && Math.round(probability * 100) > 65;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const fmt = (v: number) => v.toFixed(2);
@@ -392,8 +397,8 @@ export function analyzeMarkets(
 
   for (const line of [8.5, 9.5, 10.5, 11.5]) {
     const needed = Math.max(0, Math.ceil(line) - currentCornersTotal);
-    const probOver =
-      needed === 0 ? 0.99 : clamp(poissonAtLeastK(expectedRemCorners, needed), 0.03, 0.97);
+    if (needed === 0) continue;
+    const probOver = clamp(poissonAtLeastK(expectedRemCorners, needed), 0.03, 0.94);
     markets.push({
       matchId: match.id,
       matchTitle,
@@ -403,6 +408,7 @@ export function analyzeMarkets(
       selection: `Más de ${line}`,
       modelProbability: probOver,
       fairOdds: 1 / probOver,
+      realDecimalOdds: line === 9.5 ? (match.odds?.cornersOver95 ?? null) : null,
       confidence: hCor != null && elapsed >= 20 ? 'Alta' : 'Media',
       methodology: `Poisson compuesto de córners (proyección=${fmt(projTotalCorners)})`,
       statisticalDrivers: [
@@ -411,6 +417,26 @@ export function analyzeMarkets(
       ],
       dataSufficiencyNote: cornersNote
     });
+    if (line >= 10.5) {
+      const probUnder = clamp(1 - probOver, 0.05, 0.94);
+      markets.push({
+        matchId: match.id,
+        matchTitle,
+        competitionName: compName,
+        category: 'CORNERS',
+        marketName: 'Total de córners',
+        selection: `Menos de ${line}`,
+        modelProbability: probUnder,
+        fairOdds: 1 / probUnder,
+        confidence: hCor != null && elapsed >= 20 ? 'Alta' : 'Media',
+        methodology: `Poisson compuesto de córners (proyección=${fmt(projTotalCorners)})`,
+        statisticalDrivers: [
+          `Córners actuales: ${currentCornersTotal}`,
+          `Proyección final del modelo: ${fmt(projTotalCorners)}`
+        ],
+        dataSufficiencyNote: cornersNote
+      });
+    }
   }
 
   // Remates
@@ -427,7 +453,8 @@ export function analyzeMarkets(
 
   for (const line of [20.5, 23.5, 26.5]) {
     const needed = Math.max(0, Math.ceil(line) - currentShots);
-    const pOver = needed === 0 ? 0.99 : clamp(poissonAtLeastK(expRemShots, needed), 0.04, 0.96);
+    if (needed === 0) continue;
+    const pOver = clamp(poissonAtLeastK(expRemShots, needed), 0.04, 0.94);
     markets.push({
       matchId: match.id,
       matchTitle,
@@ -445,6 +472,26 @@ export function analyzeMarkets(
       ],
       dataSufficiencyNote: hShots == null ? 'Remates en vivo no disponibles en este momento.' : null
     });
+    if (line >= 23.5) {
+      const pUnder = clamp(1 - pOver, 0.05, 0.94);
+      markets.push({
+        matchId: match.id,
+        matchTitle,
+        competitionName: compName,
+        category: 'SHOTS',
+        marketName: 'Total de remates',
+        selection: `Menos de ${line}`,
+        modelProbability: pUnder,
+        fairOdds: 1 / pUnder,
+        confidence: shotsConf,
+        methodology: 'Poisson dinámico de volumen ofensivo',
+        statisticalDrivers: [
+          `Remates actuales: ${currentShots}`,
+          `Proyección total: ${fmt(currentShots + expRemShots)}`
+        ],
+        dataSufficiencyNote: hShots == null ? 'Remates en vivo no disponibles en este momento.' : null
+      });
+    }
   }
 
   const currentSot = (hSot ?? 0) + (aSot ?? 0);
@@ -454,7 +501,8 @@ export function analyzeMarkets(
       : 8.6 * (remaining / 90);
   for (const line of [7.5, 9.5]) {
     const needed = Math.max(0, Math.ceil(line) - currentSot);
-    const pOver = needed === 0 ? 0.99 : clamp(poissonAtLeastK(expRemSot, needed), 0.04, 0.96);
+    if (needed === 0) continue;
+    const pOver = clamp(poissonAtLeastK(expRemSot, needed), 0.04, 0.94);
     markets.push({
       matchId: match.id,
       matchTitle,
@@ -471,6 +519,25 @@ export function analyzeMarkets(
         `Proyección final: ${fmt(currentSot + expRemSot)}`
       ]
     });
+    if (line === 9.5) {
+      const pUnder = clamp(1 - pOver, 0.05, 0.94);
+      markets.push({
+        matchId: match.id,
+        matchTitle,
+        competitionName: compName,
+        category: 'SHOTS',
+        marketName: 'Remates a puerta',
+        selection: `Menos de ${line}`,
+        modelProbability: pUnder,
+        fairOdds: 1 / pUnder,
+        confidence: hSot != null && elapsed >= 15 ? 'Alta' : 'Media',
+        methodology: 'Poisson de remates entre los tres palos',
+        statisticalDrivers: [
+          `A puerta actuales: ${currentSot}`,
+          `Proyección final: ${fmt(currentSot + expRemSot)}`
+        ]
+      });
+    }
   }
 
   // Goles
@@ -490,54 +557,97 @@ export function analyzeMarkets(
       : priorA * (remaining / 90);
 
   const remGoalTotal = Math.max(0.05, liveLambdaH + liveLambdaA);
-  const neededOver25 = Math.max(0, 3 - (hg + ag));
-  const pOver25 = neededOver25 === 0 ? 0.99 : clamp(poissonAtLeastK(remGoalTotal, neededOver25), 0.04, 0.97);
   const goalsConf: ConfidenceLevel =
     isLive && hSot != null && elapsed >= 15 ? 'Alta' : homeHistory != null ? 'Alta' : 'Media';
 
-  markets.push({
-    matchId: match.id,
-    matchTitle,
-    competitionName: compName,
-    category: 'GOALS',
-    marketName: 'Más/Menos goles',
-    selection: 'Más de 2.5',
-    modelProbability: pOver25,
-    fairOdds: 1 / pOver25,
-    confidence: goalsConf,
-    methodology: 'Bivariante Poisson por xG/remates + prioridad histórica',
-    statisticalDrivers: [
-      `Marcador actual: ${hg} - ${ag}`,
-      `Goles esperados restantes: ${fmt(remGoalTotal)}`
-    ]
-  });
+  for (const line of [1.5, 2.5, 3.5]) {
+    const needed = Math.max(0, Math.ceil(line) - (hg + ag));
+    if (needed === 0) continue;
+    const pOver = clamp(poissonAtLeastK(remGoalTotal, needed), 0.04, 0.94);
+    markets.push({
+      matchId: match.id,
+      matchTitle,
+      competitionName: compName,
+      category: 'GOALS',
+      marketName: 'Más/Menos goles',
+      selection: `Más de ${line}`,
+      modelProbability: pOver,
+      fairOdds: 1 / pOver,
+      realDecimalOdds: line === 2.5 ? (match.odds?.over25 ?? null) : null,
+      confidence: goalsConf,
+      methodology: 'Bivariante Poisson por xG/remates + prioridad histórica',
+      statisticalDrivers: [
+        `Marcador actual: ${hg} - ${ag}`,
+        `Goles esperados restantes: ${fmt(remGoalTotal)}`
+      ]
+    });
+    if (line >= 2.5) {
+      const pUnder = clamp(1 - pOver, 0.04, 0.94);
+      markets.push({
+        matchId: match.id,
+        matchTitle,
+        competitionName: compName,
+        category: 'GOALS',
+        marketName: 'Más/Menos goles',
+        selection: `Menos de ${line}`,
+        modelProbability: pUnder,
+        fairOdds: 1 / pUnder,
+        realDecimalOdds: line === 2.5 ? (match.odds?.under25 ?? null) : null,
+        confidence: goalsConf,
+        methodology: 'Bivariante Poisson por xG/remates + prioridad histórica',
+        statisticalDrivers: [
+          `Marcador actual: ${hg} - ${ag}`,
+          `Goles esperados restantes: ${fmt(remGoalTotal)}`
+        ]
+      });
+    }
+  }
 
-  const pBtts =
-    hg > 0 && ag > 0
-      ? 0.99
-      : hg > 0
-        ? clamp(1 - Math.exp(-liveLambdaA), 0.05, 0.96)
+  if (!(hg > 0 && ag > 0)) {
+    const pBtts =
+      hg > 0
+        ? clamp(1 - Math.exp(-liveLambdaA), 0.05, 0.94)
         : ag > 0
-          ? clamp(1 - Math.exp(-liveLambdaH), 0.05, 0.96)
-          : clamp((1 - Math.exp(-liveLambdaH)) * (1 - Math.exp(-liveLambdaA)), 0.05, 0.92);
+          ? clamp(1 - Math.exp(-liveLambdaH), 0.05, 0.94)
+          : clamp((1 - Math.exp(-liveLambdaH)) * (1 - Math.exp(-liveLambdaA)), 0.05, 0.9);
 
-  markets.push({
-    matchId: match.id,
-    matchTitle,
-    competitionName: compName,
-    category: 'GOALS',
-    marketName: 'Ambos equipos marcan (BTTS)',
-    selection: 'Sí',
-    modelProbability: pBtts,
-    fairOdds: 1 / pBtts,
-    confidence: goalsConf,
-    methodology: 'Independencia condicional Poisson local/visitante',
-    statisticalDrivers: [
-      `λ restante Local: ${fmt(liveLambdaH)} | Visitante: ${fmt(liveLambdaA)}`
-    ]
-  });
+    markets.push({
+      matchId: match.id,
+      matchTitle,
+      competitionName: compName,
+      category: 'GOALS',
+      marketName: 'Ambos equipos marcan (BTTS)',
+      selection: 'Sí',
+      modelProbability: pBtts,
+      fairOdds: 1 / pBtts,
+      realDecimalOdds: match.odds?.bttsYes ?? null,
+      confidence: goalsConf,
+      methodology: 'Independencia condicional Poisson local/visitante',
+      statisticalDrivers: [
+        `λ restante Local: ${fmt(liveLambdaH)} | Visitante: ${fmt(liveLambdaA)}`
+      ]
+    });
 
-  // 1X2
+    const pBttsNo = clamp(1 - pBtts, 0.05, 0.94);
+    markets.push({
+      matchId: match.id,
+      matchTitle,
+      competitionName: compName,
+      category: 'GOALS',
+      marketName: 'Ambos equipos marcan (BTTS)',
+      selection: 'No',
+      modelProbability: pBttsNo,
+      fairOdds: 1 / pBttsNo,
+      realDecimalOdds: match.odds?.bttsNo ?? null,
+      confidence: goalsConf,
+      methodology: 'Independencia condicional Poisson local/visitante',
+      statisticalDrivers: [
+        `λ restante Local: ${fmt(liveLambdaH)} | Visitante: ${fmt(liveLambdaA)}`
+      ]
+    });
+  }
+
+  // 1X2 & Doble Oportunidad
   let pHomeWin = 0;
   let pDraw = 0;
   let pAwayWin = 0;
@@ -565,11 +675,59 @@ export function analyzeMarkets(
     selection: `${match.homeShortName} (1)`,
     modelProbability: pHomeWin,
     fairOdds: 1 / Math.max(0.02, pHomeWin),
+    realDecimalOdds: match.odds?.homeWin ?? null,
     confidence: goalsConf,
     methodology: 'Matriz exacta de resultados Poisson 0..5',
     statisticalDrivers: [
       `1: ${Math.round(pHomeWin * 100)}% • X: ${Math.round(pDraw * 100)}% • 2: ${Math.round(pAwayWin * 100)}%`
     ]
+  });
+
+  markets.push({
+    matchId: match.id,
+    matchTitle,
+    competitionName: compName,
+    category: 'OTHER',
+    marketName: 'Resultado del partido (1X2)',
+    selection: `${match.awayShortName} (2)`,
+    modelProbability: pAwayWin,
+    fairOdds: 1 / Math.max(0.02, pAwayWin),
+    realDecimalOdds: match.odds?.awayWin ?? null,
+    confidence: goalsConf,
+    methodology: 'Matriz exacta de resultados Poisson 0..5',
+    statisticalDrivers: [
+      `1: ${Math.round(pHomeWin * 100)}% • X: ${Math.round(pDraw * 100)}% • 2: ${Math.round(pAwayWin * 100)}%`
+    ]
+  });
+
+  const p1X = clamp(pHomeWin + pDraw, 0.05, 0.94);
+  markets.push({
+    matchId: match.id,
+    matchTitle,
+    competitionName: compName,
+    category: 'OTHER',
+    marketName: 'Doble oportunidad',
+    selection: `1X (${match.homeShortName} o Empate)`,
+    modelProbability: p1X,
+    fairOdds: 1 / p1X,
+    confidence: goalsConf,
+    methodology: 'Suma de matriz Poisson P(Local) + P(Empate)',
+    statisticalDrivers: ['Cobertura ante empate o triunfo local']
+  });
+
+  const pX2 = clamp(pDraw + pAwayWin, 0.05, 0.94);
+  markets.push({
+    matchId: match.id,
+    matchTitle,
+    competitionName: compName,
+    category: 'OTHER',
+    marketName: 'Doble oportunidad',
+    selection: `X2 (Empate o ${match.awayShortName})`,
+    modelProbability: pX2,
+    fairOdds: 1 / pX2,
+    confidence: goalsConf,
+    methodology: 'Suma de matriz Poisson P(Empate) + P(Visitante)',
+    statisticalDrivers: ['Cobertura ante empate o triunfo visitante']
   });
 
   // Tarjetas
@@ -585,30 +743,51 @@ export function analyzeMarkets(
     isLive && hasLiveCardData && elapsed >= 10
       ? ((totalCardsNow + foulsTotal * 0.07) / elapsed) * remaining
       : 4.1 * (remaining / 90);
-  const pCards35 =
-    Math.max(0, 4 - totalCardsNow) === 0
-      ? 0.99
-      : clamp(poissonAtLeastK(expRemCards, Math.max(0, 4 - totalCardsNow)), 0.05, 0.96);
 
-  markets.push({
-    matchId: match.id,
-    matchTitle,
-    competitionName: compName,
-    category: 'CARDS',
-    marketName: 'Total de tarjetas',
-    selection: 'Más de 3.5',
-    modelProbability: pCards35,
-    fairOdds: 1 / pCards35,
-    confidence: hasLiveCardData && elapsed >= 20 ? 'Alta' : 'Media',
-    methodology: 'Poisson disciplinario por tarjetas y ritmo de faltas',
-    statisticalDrivers: [
-      `Tarjetas actuales: ${totalCardsNow} (${hy + ay}A / ${hr + ar}R)`,
-      `Proyección final: ${fmt(totalCardsNow + expRemCards)} tarjetas`
-    ],
-    dataSufficiencyNote: !hasLiveCardData ? 'Tarjetas en vivo no suministradas aún.' : null
-  });
+  for (const line of [3.5, 4.5, 5.5]) {
+    const neededCards = Math.max(0, Math.ceil(line) - totalCardsNow);
+    if (neededCards === 0) continue;
+    const pCardsOver = clamp(poissonAtLeastK(expRemCards, neededCards), 0.05, 0.94);
+    markets.push({
+      matchId: match.id,
+      matchTitle,
+      competitionName: compName,
+      category: 'CARDS',
+      marketName: 'Total de tarjetas',
+      selection: `Más de ${line}`,
+      modelProbability: pCardsOver,
+      fairOdds: 1 / pCardsOver,
+      confidence: hasLiveCardData && elapsed >= 20 ? 'Alta' : 'Media',
+      methodology: 'Poisson disciplinario por tarjetas y ritmo de faltas',
+      statisticalDrivers: [
+        `Tarjetas actuales: ${totalCardsNow} (${hy + ay}A / ${hr + ar}R)`,
+        `Proyección final: ${fmt(totalCardsNow + expRemCards)} tarjetas`
+      ],
+      dataSufficiencyNote: !hasLiveCardData ? 'Tarjetas en vivo no suministradas aún.' : null
+    });
+    if (line >= 4.5) {
+      const pCardsUnder = clamp(1 - pCardsOver, 0.05, 0.94);
+      markets.push({
+        matchId: match.id,
+        matchTitle,
+        competitionName: compName,
+        category: 'CARDS',
+        marketName: 'Total de tarjetas',
+        selection: `Menos de ${line}`,
+        modelProbability: pCardsUnder,
+        fairOdds: 1 / pCardsUnder,
+        confidence: hasLiveCardData && elapsed >= 20 ? 'Alta' : 'Media',
+        methodology: 'Poisson disciplinario por tarjetas y ritmo de faltas',
+        statisticalDrivers: [
+          `Tarjetas actuales: ${totalCardsNow} (${hy + ay}A / ${hr + ar}R)`,
+          `Proyección final: ${fmt(totalCardsNow + expRemCards)} tarjetas`
+        ],
+        dataSufficiencyNote: !hasLiveCardData ? 'Tarjetas en vivo no suministradas aún.' : null
+      });
+    }
+  }
 
-  return markets;
+  return markets.sort((a, b) => b.modelProbability - a.modelProbability);
 }
 
 export function detectValueBets(
@@ -629,7 +808,7 @@ export function detectValueBets(
     methodology: string
   ) => {
     if (realOdds == null || realOdds < MIN_MARKET_ODDS) return;
-    if (conf === 'Baja') return;
+    if (!isAboveMinHitRate(modelProb) || conf === 'Baja') return;
     const implied = 1 / realOdds;
     const ev = modelProb * realOdds - 1;
     const safetyMargin = conf === 'Alta' ? 0.03 : 0.05;
@@ -651,7 +830,7 @@ export function detectValueBets(
       safetyMargin,
       confidence: conf,
       isConfirmedValueBet: confirmed,
-      statusLabel: confirmed ? 'VALUE BET CONFIRMADO' : 'SIN VALUE BET DETECTADO',
+      statusLabel: confirmed ? 'VALUE BET CONFIRMADO' : 'PICK > 65% SIN EV EXTRA',
       methodology
     });
   };
@@ -659,11 +838,24 @@ export function detectValueBets(
   const over25 = markets.find(
     (m) => m.marketName === 'Más/Menos goles' && m.selection === 'Más de 2.5'
   );
-  const home1 = markets.find((m) => m.marketName === 'Resultado del partido (1X2)');
+  const under25 = markets.find(
+    (m) => m.marketName === 'Más/Menos goles' && m.selection === 'Menos de 2.5'
+  );
+  const home1 = markets.find(
+    (m) => m.marketName === 'Resultado del partido (1X2)' && m.selection.endsWith('(1)')
+  );
+  const away2 = markets.find(
+    (m) => m.marketName === 'Resultado del partido (1X2)' && m.selection.endsWith('(2)')
+  );
   const corners95 = markets.find(
     (m) => m.marketName === 'Total de córners' && m.selection === 'Más de 9.5'
   );
-  const btts = markets.find((m) => m.marketName.startsWith('Ambos equipos marcan'));
+  const bttsYes = markets.find(
+    (m) => m.marketName.startsWith('Ambos equipos marcan') && m.selection === 'Sí'
+  );
+  const bttsNo = markets.find(
+    (m) => m.marketName.startsWith('Ambos equipos marcan') && m.selection === 'No'
+  );
 
   if (home1) {
     evaluate(
@@ -675,6 +867,16 @@ export function detectValueBets(
       home1.methodology
     );
   }
+  if (away2) {
+    evaluate(
+      'Resultado 1X2',
+      `${match.awayShortName} (2)`,
+      odds.awayWin,
+      away2.modelProbability,
+      away2.confidence,
+      away2.methodology
+    );
+  }
   if (over25) {
     evaluate(
       'Más/Menos 2.5 Goles',
@@ -684,6 +886,17 @@ export function detectValueBets(
       over25.confidence,
       over25.methodology
     );
+  }
+  if (under25) {
+    evaluate(
+      'Más/Menos 2.5 Goles',
+      'Menos de 2.5',
+      odds.under25,
+      under25.modelProbability,
+      under25.confidence,
+      under25.methodology
+    );
+  } else if (over25) {
     evaluate(
       'Más/Menos 2.5 Goles',
       'Menos de 2.5',
@@ -693,14 +906,24 @@ export function detectValueBets(
       over25.methodology
     );
   }
-  if (btts) {
+  if (bttsYes) {
     evaluate(
       'Ambos Marcan',
       'Sí',
       odds.bttsYes,
-      btts.modelProbability,
-      btts.confidence,
-      btts.methodology
+      bttsYes.modelProbability,
+      bttsYes.confidence,
+      bttsYes.methodology
+    );
+  }
+  if (bttsNo) {
+    evaluate(
+      'Ambos Marcan',
+      'No',
+      odds.bttsNo,
+      bttsNo.modelProbability,
+      bttsNo.confidence,
+      bttsNo.methodology
     );
   }
   if (corners95) {
@@ -714,7 +937,9 @@ export function detectValueBets(
     );
   }
 
-  return results.sort((a, b) => b.expectedValue - a.expectedValue);
+  return results.sort(
+    (a, b) => b.modelProbability - a.modelProbability || b.expectedValue - a.expectedValue
+  );
 }
 
 export function detectMomentumAlerts(

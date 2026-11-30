@@ -30,6 +30,8 @@ import {
   detectMomentumAlerts,
   detectValueBets,
   generateRadarPredictions,
+  isAboveMinHitRate,
+  MAX_REASONABLE_MARKET_PROB,
   MIN_MARKET_ODDS
 } from './engines/statisticalEngine';
 import {
@@ -49,7 +51,6 @@ import {
 } from './services/sportsDataService';
 import {
   AppRoute,
-  ConfidenceLevel,
   DateWindowFilter,
   FeedDiagnostics,
   MarketAnalysis,
@@ -139,7 +140,8 @@ export default function App() {
 
   const [radarWindow, setRadarWindow] = useState<PredictionWindow>(5);
   const [radarMarketFilter, setRadarMarketFilter] = useState<RadarMarketFilter>('ALL');
-  const [vbConfidenceFilter, setVbConfidenceFilter] = useState<ConfidenceLevel | 'ALL'>('ALL');
+  const [radarOnlyHighHit, setRadarOnlyHighHit] = useState<boolean>(true);
+  const [vbHitTierFilter, setVbHitTierFilter] = useState<'ALL' | 'TOP_75' | 'SOLID_66'>('ALL');
 
   const [logs, setLogs] = useState<PredictionLog[]>(() => loadPredictionLogs());
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedMatchIds());
@@ -268,7 +270,14 @@ export default function App() {
         .filter((m) => m.status !== 'FINISHED' && m.status !== 'POSTPONED')
         .slice(0, 35)
         .flatMap((m) => analyzeMarkets(m))
-        .filter((m) => m.confidence !== 'Baja' && m.fairOdds >= MIN_MARKET_ODDS),
+        .filter(
+          (m) =>
+            m.confidence !== 'Baja' &&
+            isAboveMinHitRate(m.modelProbability) &&
+            m.modelProbability <= MAX_REASONABLE_MARKET_PROB &&
+            (m.realDecimalOdds == null || m.realDecimalOdds >= MIN_MARKET_ODDS)
+        )
+        .sort((a, b) => b.modelProbability - a.modelProbability),
     [matches]
   );
 
@@ -280,9 +289,25 @@ export default function App() {
           const eligible = analyzeMarkets(m).filter((mk) => mk.confidence !== 'Baja');
           return detectValueBets(m, eligible);
         })
-        .filter((vb) => vb.confidence !== 'Baja' && vb.realDecimalOdds >= MIN_MARKET_ODDS)
-        .sort((a, b) => b.expectedValue - a.expectedValue),
+        .filter(
+          (vb) =>
+            vb.confidence !== 'Baja' &&
+            isAboveMinHitRate(vb.modelProbability) &&
+            vb.realDecimalOdds >= MIN_MARKET_ODDS
+        )
+        .sort(
+          (a, b) =>
+            b.modelProbability - a.modelProbability || b.expectedValue - a.expectedValue
+        ),
     [matches]
+  );
+
+  const highAccuracyRadarPredictions = useMemo(
+    () =>
+      liveRadarPredictions
+        .filter((p) => isAboveMinHitRate(p.probability))
+        .sort((a, b) => b.probability - a.probability),
+    [liveRadarPredictions]
   );
 
   const modelPerformance = useMemo(() => computeModelPerformance(logs), [logs]);
@@ -629,21 +654,21 @@ export default function App() {
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span className="display" style={{ fontSize: 16, fontWeight: 700 }}>
-                  Radar Predictivo Destacado
+                  Picks en Vivo (&gt; 65% Acierto • Mayor a Menor)
                 </span>
                 <button type="button" className="btn btn-ghost" onClick={() => setRoute('radar')} style={{ color: 'var(--neon-green)' }}>
                   Ver todo
                 </button>
               </div>
 
-              {liveRadarPredictions.length === 0 ? (
+              {highAccuracyRadarPredictions.length === 0 ? (
                 <EmptyDataNotice
-                  title="Sin partidos en directo en este instante"
-                  subtitle={diagnostics.statusDetail}
+                  title="Sin picks en vivo > 65% en esta ventana"
+                  subtitle="Cambia a ventanas de 10/15 min en el Radar Predictivo o revisa los mercados analizados > 65%."
                 />
               ) : (
                 <div className="cards-grid-2">
-                  {liveRadarPredictions.slice(0, 4).map((p) => (
+                  {highAccuracyRadarPredictions.slice(0, 4).map((p) => (
                     <RadarPredictionCard
                       key={`${p.matchId}_${p.eventType}_${p.window}`}
                       prediction={p}
@@ -845,6 +870,13 @@ export default function App() {
                       {mf.label}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className={`chip ${radarOnlyHighHit ? 'selected' : ''}`}
+                    onClick={() => setRadarOnlyHighHit((v) => !v)}
+                  >
+                    {radarOnlyHighHit ? 'Solo > 65% acierto ✓' : 'Mostrar todos los %'}
+                  </button>
                 </div>
               </div>
 
@@ -867,27 +899,41 @@ export default function App() {
                   </>
                 )}
 
-              <div className="display" style={{ fontSize: 16, fontWeight: 700 }}>
-                Acontecimientos Probables ({liveRadarPredictions.filter((p) => p.eventType !== 'NEXT_CARD').length})
-              </div>
-              {liveRadarPredictions.length === 0 && liveCardForecasts.length === 0 ? (
-                <EmptyDataNotice
-                  title="Sin eventos en vivo para proyectar"
-                  subtitle="El radar predictivo calcula probabilidades dinámicas cuando hay partidos en directo con métricas estadísticas reales."
-                />
-              ) : (
-                <div className="cards-grid-2">
-                  {liveRadarPredictions
-                    .filter((p) => !(radarMarketFilter === 'ALL' && p.eventType === 'NEXT_CARD'))
-                    .map((p) => (
-                      <RadarPredictionCard
-                        key={`${p.matchId}_${p.eventType}_${p.window}`}
-                        prediction={p}
-                        onLogPrediction={() => handleLogRadarPrediction(p)}
+              {(() => {
+                const visibleRadar = liveRadarPredictions.filter((p) => {
+                  if (radarMarketFilter === 'ALL' && p.eventType === 'NEXT_CARD') return false;
+                  if (radarOnlyHighHit && !isAboveMinHitRate(p.probability)) return false;
+                  return true;
+                });
+                return (
+                  <>
+                    <div className="display" style={{ fontSize: 16, fontWeight: 700 }}>
+                      Acontecimientos Probables ({visibleRadar.length})
+                    </div>
+                    {visibleRadar.length === 0 && liveCardForecasts.length === 0 ? (
+                      <EmptyDataNotice
+                        title="Sin eventos en vivo para proyectar"
+                        subtitle="El radar predictivo calcula probabilidades dinámicas cuando hay partidos en directo con métricas estadísticas reales."
                       />
-                    ))}
-                </div>
-              )}
+                    ) : visibleRadar.length === 0 ? (
+                      <EmptyDataNotice
+                        title="Sin picks en vivo > 65% para esta ventana"
+                        subtitle="Prueba seleccionar una ventana de 10 o 15 min o desactiva el filtro 'Solo > 65% acierto' para ver probabilidades menores."
+                      />
+                    ) : (
+                      <div className="cards-grid-2">
+                        {visibleRadar.map((p) => (
+                          <RadarPredictionCard
+                            key={`${p.matchId}_${p.eventType}_${p.window}`}
+                            prediction={p}
+                            onLogPrediction={() => handleLogRadarPrediction(p)}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </>
           )}
 
@@ -901,51 +947,67 @@ export default function App() {
 
               <div className="card" style={{ borderColor: 'rgba(56, 189, 248, 0.35)' }}>
                 <div className="display" style={{ fontSize: 16, fontWeight: 700, color: 'var(--cyan)' }}>
-                  Value Bets — Confianza Media y Alta (Cuotas ≥ 1.50)
+                  Value Bets — Picks &gt; 65% Acierto (Mayor a Menor • Cuotas ≥ 1.50)
                 </div>
                 <p style={{ margin: '6px 0 10px', fontSize: 12, color: 'var(--slate)' }}>
-                  Probabilidad implícita = 1 / Cuota decimal • EV = (Probabilidad IA × Cuota) - 1 • Se excluyen cuotas inferiores a 1.50 y mercados de confianza Baja.
+                  Probabilidad implícita = 1 / Cuota decimal • Ordenados de mayor a menor % de acierto estimado • Filtro estricto: &gt; 65% de acierto y mercados razonables con cuota real ≥ 1.50.
                 </p>
                 <div className="chip-row">
                   <button
                     type="button"
-                    className={`chip ${vbConfidenceFilter === 'ALL' ? 'selected-cyan' : ''}`}
-                    onClick={() => setVbConfidenceFilter('ALL')}
+                    className={`chip ${vbHitTierFilter === 'ALL' ? 'selected-cyan' : ''}`}
+                    onClick={() => setVbHitTierFilter('ALL')}
                   >
-                    Todas ({allValueBets.length})
+                    Todos &gt; 65% ({allValueBets.length})
                   </button>
                   <button
                     type="button"
-                    className={`chip ${vbConfidenceFilter === 'Alta' ? 'selected' : ''}`}
-                    onClick={() => setVbConfidenceFilter('Alta')}
+                    className={`chip ${vbHitTierFilter === 'TOP_75' ? 'selected' : ''}`}
+                    onClick={() => setVbHitTierFilter('TOP_75')}
                   >
-                    <CheckCircle2 size={14} color="var(--neon-green)" /> Confianza Alta
+                    <CheckCircle2 size={14} color="var(--neon-green)" /> ≥ 75% Acierto (
+                    {allValueBets.filter((v) => Math.round(v.modelProbability * 100) >= 75).length})
                   </button>
                   <button
                     type="button"
-                    className={`chip ${vbConfidenceFilter === 'Media' ? 'selected-cyan' : ''}`}
-                    onClick={() => setVbConfidenceFilter('Media')}
+                    className={`chip ${vbHitTierFilter === 'SOLID_66' ? 'selected-cyan' : ''}`}
+                    onClick={() => setVbHitTierFilter('SOLID_66')}
                   >
-                    <Speed size={14} color="var(--cyan)" /> Confianza Media
+                    <Speed size={14} color="var(--cyan)" /> 66%–74% Acierto (
+                    {
+                      allValueBets.filter((v) => {
+                        const pct = Math.round(v.modelProbability * 100);
+                        return pct >= 66 && pct < 75;
+                      }).length
+                    }
+                    )
                   </button>
                 </div>
               </div>
 
-              {allValueBets.filter(
-                (v) => vbConfidenceFilter === 'ALL' || v.confidence === vbConfidenceFilter
-              ).length === 0 ? (
+              {allValueBets.filter((v) => {
+                const pct = Math.round(v.modelProbability * 100);
+                if (vbHitTierFilter === 'TOP_75') return pct >= 75;
+                if (vbHitTierFilter === 'SOLID_66') return pct >= 66 && pct < 75;
+                return true;
+              }).length === 0 ? (
                 <EmptyDataNotice
-                  title="Sin Value Bets reales detectados"
+                  title="Sin picks > 65% con cuota ≥ 1.50 disponibles"
                   subtitle={
                     diagnostics.oddsApiConfigured
-                      ? 'Ningún mercado de confianza Media/Alta con cuota ≥ 1.50 supera el margen de seguridad mínimo en este momento.'
-                      : 'Configura tu clave ODDS_API_KEY (The Odds API v4) en Claves API opcionales para comparar probabilidades del modelo contra cuotas reales de casas.'
+                      ? 'Ningún mercado razonable con cuota real ≥ 1.50 supera actualmente el 65% de acierto estimado.'
+                      : 'Configura tu clave ODDS_API_KEY (The Odds API v4) en Claves API opcionales para comparar picks > 65% contra cuotas reales de casas (≥ 1.50).'
                   }
                 />
               ) : (
                 <div className="cards-grid-2">
                   {allValueBets
-                    .filter((v) => vbConfidenceFilter === 'ALL' || v.confidence === vbConfidenceFilter)
+                    .filter((v) => {
+                      const pct = Math.round(v.modelProbability * 100);
+                      if (vbHitTierFilter === 'TOP_75') return pct >= 75;
+                      if (vbHitTierFilter === 'SOLID_66') return pct >= 66 && pct < 75;
+                      return true;
+                    })
                     .map((vb) => (
                       <ValueBetCard
                         key={`${vb.matchId}_${vb.marketName}_${vb.selection}`}
@@ -1318,7 +1380,7 @@ const SpecializedMarketSection: React.FC<{
           {meta[category].subtitle}
         </p>
         <span className="pill" style={{ background: 'var(--deep-emerald)', color: 'var(--neon-green)' }}>
-          Filtro activo: Confianza Media / Alta • Cuota ≥ 1.50
+          Filtro activo: &gt; 65% Acierto (Mayor a Menor) • Mercados razonables (Cuota real ≥ 1.50)
         </span>
       </div>
 
@@ -1342,8 +1404,8 @@ const SpecializedMarketSection: React.FC<{
 
       {filtered.length === 0 && (category !== 'CARDS' || cardForecasts.length === 0) ? (
         <EmptyDataNotice
-          title={`Sin mercados de confianza Media/Alta y cuota ≥ 1.50 en ${category}`}
-          subtitle="Solo se muestran mercados con confianza Media o Alta y cuota igual o superior a 1.50."
+          title={`Sin mercados > 65% de acierto en ${category}`}
+          subtitle="Solo se muestran mercados razonables con más de 65% de probabilidad de acierto estimada, ordenados de mayor a menor."
         />
       ) : (
         <div className="cards-grid-2">

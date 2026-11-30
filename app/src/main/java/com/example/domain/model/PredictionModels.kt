@@ -58,6 +58,7 @@ data class MarketAnalysis(
     val selection: String,
     val modelProbability: Double,
     val fairOdds: Double,
+    val realDecimalOdds: Double? = null,
     val confidence: ConfidenceLevel,
     val methodology: String,
     val statisticalDrivers: List<String>,

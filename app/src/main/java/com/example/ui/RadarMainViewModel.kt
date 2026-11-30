@@ -167,8 +167,11 @@ class RadarMainViewModel(
                 .flatMap { m -> StatisticalPredictionEngine.analyzeMarkets(m) }
                 .filter {
                     it.confidence != ConfidenceLevel.BAJA &&
-                        it.fairOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
+                        StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
+                        it.modelProbability <= StatisticalPredictionEngine.MAX_REASONABLE_MARKET_PROB &&
+                        (it.realDecimalOdds == null || it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS)
                 }
+                .sortedByDescending { it.modelProbability }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -182,9 +185,13 @@ class RadarMainViewModel(
                 }
                 .filter {
                     it.confidence != ConfidenceLevel.BAJA &&
+                        StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
                         it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
                 }
-                .sortedByDescending { it.expectedValue }
+                .sortedWith(
+                    compareByDescending<ValueBetOpportunity> { it.modelProbability }
+                        .thenByDescending { it.expectedValue }
+                )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -416,12 +423,23 @@ class RadarMainViewModel(
         val radar = StatisticalPredictionEngine.generateRadarPredictions(match, window, match.timeline)
         val eligibleMarkets = StatisticalPredictionEngine.analyzeMarkets(match, homeHist, awayHist)
             .filter { it.confidence != ConfidenceLevel.BAJA }
-        val markets = eligibleMarkets.filter { it.fairOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS }
+        val markets = eligibleMarkets
+            .filter {
+                StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
+                    it.modelProbability <= StatisticalPredictionEngine.MAX_REASONABLE_MARKET_PROB &&
+                    (it.realDecimalOdds == null || it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS)
+            }
+            .sortedByDescending { it.modelProbability }
         val valueBets = StatisticalPredictionEngine.detectValueBets(match, eligibleMarkets)
             .filter {
                 it.confidence != ConfidenceLevel.BAJA &&
+                    StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
                     it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
             }
+            .sortedWith(
+                compareByDescending<ValueBetOpportunity> { it.modelProbability }
+                    .thenByDescending { it.expectedValue }
+            )
         val alerts = StatisticalPredictionEngine.detectMomentumAlerts(match, match.timeline)
 
         _detailState.update {

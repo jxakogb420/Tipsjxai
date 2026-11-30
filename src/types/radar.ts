@@ -225,6 +225,7 @@ export interface MarketAnalysis {
   selection: string;
   modelProbability: number;
   fairOdds: number;
+  realDecimalOdds?: number | null;
   confidence: ConfidenceLevel;
   methodology: string;
   statisticalDrivers: string[];

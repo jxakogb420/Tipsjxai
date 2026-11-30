@@ -366,10 +366,10 @@ fun RadarPredictionCard(
     modifier: Modifier = Modifier
 ) {
     val pct = (prediction.probability * 100).roundToInt()
-    val accent = when (prediction.confidence) {
-        ConfidenceLevel.ALTA -> NeonPitchGreen
-        ConfidenceLevel.MEDIA -> ElectricCyan
-        ConfidenceLevel.BAJA -> AmberAlert
+    val accent = when {
+        pct >= 75 -> NeonPitchGreen
+        pct > 65 -> ElectricCyan
+        else -> AmberAlert
     }
 
     Card(
@@ -437,7 +437,7 @@ fun RadarPredictionCard(
             ) {
                 TagPill("Equipo: ${prediction.favoredSide.label}", CrispWhite)
                 TagPill(prediction.window.label, ElectricCyan)
-                TagPill("Confianza: ${prediction.confidence.label}", accent)
+                TagPill("$pct% Acierto est.", accent)
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -489,27 +489,12 @@ fun ValueBetCard(
     modifier: Modifier = Modifier
 ) {
     val isPositive = opportunity.isConfirmedValueBet
-    val isHighConfidence = opportunity.confidence == ConfidenceLevel.ALTA
-    val confidenceAccent = when (opportunity.confidence) {
-        ConfidenceLevel.ALTA -> NeonPitchGreen
-        ConfidenceLevel.MEDIA -> ElectricCyan
-        ConfidenceLevel.BAJA -> AmberAlert
-    }
-    val confidenceContainer = when (opportunity.confidence) {
-        ConfidenceLevel.ALTA -> DeepEmeraldContainer
-        ConfidenceLevel.MEDIA -> ElectricCyan.copy(alpha = 0.14f)
-        ConfidenceLevel.BAJA -> DeepAmberContainer
-    }
-    val confidenceIcon = when (opportunity.confidence) {
-        ConfidenceLevel.ALTA -> Icons.Filled.Verified
-        ConfidenceLevel.MEDIA -> Icons.Filled.Speed
-        ConfidenceLevel.BAJA -> Icons.Filled.WarningAmber
-    }
-    val confidenceLabel = when (opportunity.confidence) {
-        ConfidenceLevel.ALTA -> "CONFIANZA ALTA"
-        ConfidenceLevel.MEDIA -> "CONFIANZA MEDIA"
-        ConfidenceLevel.BAJA -> "CONFIANZA BAJA"
-    }
+    val hitPct = (opportunity.modelProbability * 100).roundToInt()
+    val isTopTier = hitPct >= 75
+    val confidenceAccent = if (isTopTier) NeonPitchGreen else ElectricCyan
+    val confidenceContainer = if (isTopTier) DeepEmeraldContainer else ElectricCyan.copy(alpha = 0.14f)
+    val confidenceIcon = if (isTopTier) Icons.Filled.Verified else Icons.Filled.Speed
+    val confidenceLabel = "$hitPct% ACIERTO"
     val statusAccent = if (isPositive) confidenceAccent else SlateText
     val updatedTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(opportunity.oddsUpdatedAtMs))
 
@@ -520,7 +505,7 @@ fun ValueBetCard(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = TacticalCard),
         border = BorderStroke(
-            width = if (isPositive && isHighConfidence) 1.5.dp else 1.dp,
+            width = if (isPositive && isTopTier) 1.5.dp else 1.dp,
             color = if (isPositive) confidenceAccent.copy(alpha = 0.6f) else confidenceAccent.copy(alpha = 0.28f)
         )
     ) {
