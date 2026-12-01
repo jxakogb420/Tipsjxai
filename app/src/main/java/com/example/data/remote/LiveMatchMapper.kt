@@ -1,10 +1,15 @@
 package com.example.data.remote
 
 import com.example.domain.model.*
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Mapeadores puros desde los DTO tipados (Moshi) de cada proveedor configurado en `.env`
@@ -443,6 +448,11 @@ object LiveMatchMapper {
             val statsHome = parseEspnStatItems(homeObj.statistics)
             val statsAway = parseEspnStatItems(awayObj.statistics)
             val hideScores = matchStatus == MatchStatus.SCHEDULED || matchStatus == MatchStatus.POSTPONED
+            val homeRecRaw = extractEspnRecord(homeObj.records)
+            val awayRecRaw = extractEspnRecord(awayObj.records)
+            val htHome = if (hideScores) null else homeObj.linescores?.firstOrNull { it.period == 1 }?.value?.asInt()
+            val htAway = if (hideScores) null else awayObj.linescores?.firstOrNull { it.period == 1 }?.value?.asInt()
+            val venueName = compObj.venue?.fullName?.trim()?.takeIf { it.isNotEmpty() }
 
             MatchSnapshot(
                 id = "espn_${comp.id}_$evId",
@@ -463,8 +473,8 @@ object LiveMatchMapper {
                 awayLogoUrl = awayObj.team?.logo?.takeIf { it.isNotBlank() },
                 homeScore = if (hideScores) null else homeObj.score?.asInt(),
                 awayScore = if (hideScores) null else awayObj.score?.asInt(),
-                halfTimeHomeScore = null,
-                halfTimeAwayScore = null,
+                halfTimeHomeScore = htHome,
+                halfTimeAwayScore = htAway,
                 startTimeIso = startIso,
                 startTimeEpochMs = startMs,
                 statsHome = statsHome,
@@ -474,7 +484,12 @@ object LiveMatchMapper {
                 odds = null,
                 lastUpdatedMs = nowMs,
                 dataSource = DataProviderSource.ESPN_LIVE,
-                missingMetrics = buildMissingMetricsList(statsHome, statsAway, matchStatus)
+                missingMetrics = buildMissingMetricsList(statsHome, statsAway, matchStatus),
+                homeRecord = homeRecRaw?.first,
+                awayRecord = awayRecRaw?.first,
+                homeFormSummary = homeRecRaw?.second,
+                awayFormSummary = awayRecRaw?.second,
+                venueName = venueName
             )
         }
     }
@@ -520,15 +535,44 @@ object LiveMatchMapper {
         )
         val refereeInfo = summary.gameInfo?.officials?.firstOrNull()?.displayName?.trim()
             ?.takeIf { it.isNotEmpty() }?.let { RefereeInfo(name = it) } ?: match.referee
+        val venueName = summary.gameInfo?.venue?.fullName?.trim()?.takeIf { it.isNotEmpty() } ?: match.venueName
+
+        var htHome = match.halfTimeHomeScore
+        var htAway = match.halfTimeAwayScore
+        if ((htHome == null || htAway == null) && match.minute >= 45 && eventsList.isNotEmpty()) {
+            htHome = eventsList.count { it.type == MatchEventType.GOAL && it.side == TeamSide.HOME && it.minute <= 45 }
+            htAway = eventsList.count { it.type == MatchEventType.GOAL && it.side == TeamSide.AWAY && it.minute <= 45 }
+        }
+
+        val injuryNotes = summary.injuries.orEmpty().mapNotNull { ti ->
+            val tName = ti.team?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val cnt = ti.injuries.orEmpty().size
+            if (cnt > 0) "$tName: $cnt bajas/dudas" else null
+        }
+        val absencesNote = if (injuryNotes.isNotEmpty()) injuryNotes.joinToString(" • ") else match.absencesNote
+
+        val h2hScores = summary.headToHeadGames.orEmpty().firstOrNull()?.events.orEmpty()
+            .take(5)
+            .mapNotNull { it.score?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        val headToHeadSummary = if (h2hScores.isNotEmpty()) {
+            "Últimos ${h2hScores.size} H2H: ${h2hScores.joinToString(", ")}"
+        } else {
+            match.headToHeadSummary
+        }
 
         return match.copy(
             statsHome = homeStats,
             statsAway = awayStats,
+            halfTimeHomeScore = htHome,
+            halfTimeAwayScore = htAway,
             events = eventsList,
             lastUpdatedMs = System.currentTimeMillis(),
             missingMetrics = buildMissingMetricsList(homeStats, awayStats, match.status),
             referee = refereeInfo,
-            playerDiscipline = extractBookedPlayers(eventsList)
+            playerDiscipline = extractBookedPlayers(eventsList),
+            venueName = venueName,
+            absencesNote = absencesNote,
+            headToHeadSummary = headToHeadSummary
         )
     }
 
@@ -591,6 +635,7 @@ object LiveMatchMapper {
 
         val recent = completed.takeLast(limit).reversed()
         if (recent.isEmpty()) return null
+        val last5 = recent.take(5)
         val homeMatches = recent.filter { it.isHome }
         val awayMatches = recent.filter { !it.isHome }
 
@@ -601,16 +646,31 @@ object LiveMatchMapper {
             matches = recent,
             avgGoalsFor = recent.map { it.goalsFor }.average(),
             avgGoalsAgainst = recent.map { it.goalsAgainst }.average(),
+            last5AvgGoalsFor = if (last5.isNotEmpty()) last5.map { it.goalsFor }.average() else null,
+            last5AvgGoalsAgainst = if (last5.isNotEmpty()) last5.map { it.goalsAgainst }.average() else null,
             homeAvgGoalsFor = if (homeMatches.isNotEmpty()) homeMatches.map { it.goalsFor }.average() else null,
+            homeAvgGoalsAgainst = if (homeMatches.isNotEmpty()) homeMatches.map { it.goalsAgainst }.average() else null,
             awayAvgGoalsFor = if (awayMatches.isNotEmpty()) awayMatches.map { it.goalsFor }.average() else null,
+            awayAvgGoalsAgainst = if (awayMatches.isNotEmpty()) awayMatches.map { it.goalsAgainst }.average() else null,
             avgCorners = null,
             avgCornersFirstHalf = null,
             avgShots = null,
             avgShotsOnTarget = null,
             avgCards = null,
             dataSource = DataProviderSource.ESPN_LIVE,
-            missingNote = "El endpoint de calendario histórico provee goles y localía; córners/remates/tarjetas históricos por partido requieren API-Football o Sportmonks configurado."
+            missingNote = "El endpoint de calendario histórico provee goles, forma reciente y localía/visita; córners/remates/tarjetas históricos por partido requieren API-Football o Sportmonks."
         )
+    }
+
+    private fun extractEspnRecord(records: List<EspnRecordDto>?): Pair<SeasonRecord, String>? {
+        if (records.isNullOrEmpty()) return null
+        val overall = records.firstOrNull {
+            it.type.equals("total", ignoreCase = true) || it.name.equals("overall", ignoreCase = true)
+        } ?: records.firstOrNull() ?: return null
+        val summary = overall.summary?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val parts = summary.split("-").mapNotNull { it.trim().toIntOrNull() }
+        if (parts.size != 3) return null
+        return SeasonRecord(wins = parts[0], draws = parts[1], losses = parts[2]) to summary
     }
 
     private fun parseEspnStatItems(items: List<EspnStatItemDto>?): TeamStats {
@@ -620,6 +680,8 @@ object LiveMatchMapper {
         var sot: Int? = null
         var blocked: Int? = null
         var corners: Int? = null
+        var corners1H: Int? = null
+        var corners2H: Int? = null
         var fouls: Int? = null
         var yellows: Int? = null
         var reds: Int? = null
@@ -633,6 +695,8 @@ object LiveMatchMapper {
                 "shotsOnTarget" -> sot = valNum.toInt()
                 "blockedShots" -> blocked = valNum.toInt()
                 "wonCorners" -> corners = valNum.toInt()
+                "firstHalfWonCorners" -> corners1H = valNum.toInt()
+                "secondHalfWonCorners" -> corners2H = valNum.toInt()
                 "foulsCommitted" -> fouls = valNum.toInt()
                 "yellowCards" -> yellows = valNum.toInt()
                 "redCards" -> reds = valNum.toInt()
@@ -651,6 +715,8 @@ object LiveMatchMapper {
             shotsOffTarget = offTarget,
             shotsBlocked = blocked,
             cornersTotal = corners,
+            cornersFirstHalf = corners1H,
+            cornersSecondHalf = corners2H,
             fouls = fouls,
             yellowCards = yellows,
             redCards = reds,
@@ -662,14 +728,50 @@ object LiveMatchMapper {
     // THE ODDS API v4
     // ========================================================================
 
+    private val teamStopWords = setOf(
+        "fc", "cf", "sc", "ac", "cd", "ca", "ud", "rc", "club", "de", "del", "la", "los", "las", "el",
+        "afc", "ssc", "as", "sv", "fk", "nk", "sd", "rcd", "vfl", "vfb", "tsg", "rb", "ogc", "osc"
+    )
+
+    private fun stripAccentsLower(raw: String): String {
+        val decomposed = Normalizer.normalize(raw, Normalizer.Form.NFD)
+        return decomposed
+            .replace(Regex("[\\p{InCombiningDiacriticalMarks}]"), "")
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .trim()
+    }
+
+    private fun normalizeTeamTokens(raw: String): List<String> {
+        return stripAccentsLower(raw)
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 && it !in teamStopWords }
+    }
+
+    fun teamNamesMatch(a: String, b: String): Boolean {
+        val normA = stripAccentsLower(a)
+        val normB = stripAccentsLower(b)
+        if (normA.isEmpty() || normB.isEmpty()) return false
+        if (normA == normB || normA.contains(normB) || normB.contains(normA)) return true
+
+        val tokA = normalizeTeamTokens(a)
+        val tokB = normalizeTeamTokens(b)
+        if (tokA.isEmpty() || tokB.isEmpty()) return false
+        val setB = tokB.toSet()
+        val overlap = tokA.count { t -> t in setB || tokB.any { tb -> tb.startsWith(t) || t.startsWith(tb) } }
+        val minLen = min(tokA.size, tokB.size)
+        val required = max(1, if (minLen == 1) 1 else ceil(minLen * 0.7).toInt())
+        return overlap >= required
+    }
+
     fun mapOddsEvents(
         events: List<OddsEventDto>,
         nowMs: Long = System.currentTimeMillis()
     ): Map<String, BookmakerOdds> {
         val map = mutableMapOf<String, BookmakerOdds>()
         for (ev in events) {
-            val home = ev.homeTeam?.lowercase(Locale.US)?.trim().orEmpty()
-            val away = ev.awayTeam?.lowercase(Locale.US)?.trim().orEmpty()
+            val home = ev.homeTeam?.trim().orEmpty()
+            val away = ev.awayTeam?.trim().orEmpty()
             if (home.isEmpty() || away.isEmpty()) continue
             val firstBook = ev.bookmakers?.firstOrNull() ?: continue
             val bookName = firstBook.title ?: "Casa de apuestas"
@@ -677,43 +779,56 @@ object LiveMatchMapper {
             var hWin: Double? = null
             var draw: Double? = null
             var aWin: Double? = null
+            var o15: Double? = null
+            var u15: Double? = null
             var o25: Double? = null
             var u25: Double? = null
+            var o35: Double? = null
+            var u35: Double? = null
 
             for (market in firstBook.markets.orEmpty()) {
                 when (market.key) {
                     "h2h" -> {
                         for (out in market.outcomes.orEmpty()) {
-                            val nameLower = out.name?.lowercase(Locale.US).orEmpty()
+                            val outName = out.name?.trim().orEmpty()
                             val price = out.price ?: continue
                             when {
-                                nameLower == "draw" -> draw = price
-                                nameLower.contains(home.take(5)) -> hWin = price
-                                nameLower.contains(away.take(5)) -> aWin = price
+                                outName.equals("draw", ignoreCase = true) -> draw = price
+                                teamNamesMatch(outName, home) -> hWin = price
+                                teamNamesMatch(outName, away) -> aWin = price
                             }
                         }
                     }
                     "totals" -> {
                         for (out in market.outcomes.orEmpty()) {
-                            if (out.point == 2.5) {
-                                val nameLower = out.name?.lowercase(Locale.US).orEmpty()
-                                val price = out.price ?: continue
-                                if (nameLower == "over") o25 = price else if (nameLower == "under") u25 = price
+                            val pt = out.point ?: continue
+                            val nameLower = out.name?.lowercase(Locale.US)?.trim().orEmpty()
+                            val price = out.price ?: continue
+                            val isOver = nameLower == "over"
+                            val isUnder = nameLower == "under"
+                            when {
+                                abs(pt - 1.5) < 0.01 -> if (isOver) o15 = price else if (isUnder) u15 = price
+                                abs(pt - 2.5) < 0.01 -> if (isOver) o25 = price else if (isUnder) u25 = price
+                                abs(pt - 3.5) < 0.01 -> if (isOver) o35 = price else if (isUnder) u35 = price
                             }
                         }
                     }
                 }
             }
 
-            map["${home}_vs_${away}"] = BookmakerOdds(
+            map["${home.lowercase(Locale.US)}_vs_${away.lowercase(Locale.US)}"] = BookmakerOdds(
                 bookmakerName = bookName,
                 sourceName = "The Odds API v4",
                 updatedAtEpochMs = nowMs,
                 homeWin = hWin,
                 draw = draw,
                 awayWin = aWin,
+                over15 = o15,
+                under15 = u15,
                 over25 = o25,
-                under25 = u25
+                under25 = u25,
+                over35 = o35,
+                under35 = u35
             )
         }
         return map

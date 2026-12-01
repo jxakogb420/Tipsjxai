@@ -6,6 +6,7 @@ import {
   NextCardForecast,
   PredictionWindow,
   RadarPrediction,
+  TeamHistoricalProfile,
   ValueBetOpportunity
 } from '../types/radar';
 import { analyzeNextCard } from '../engines/nextCardEngine';
@@ -14,8 +15,8 @@ import {
   detectValueBets,
   generateRadarPredictions,
   isAboveMinHitRate,
-  MAX_REASONABLE_MARKET_PROB,
-  MIN_MARKET_ODDS
+  MIN_MARKET_ODDS,
+  selectSmartMatchPicks
 } from '../engines/statisticalEngine';
 import { NextCardPredictionCard } from '../components/NextCardPredictionCard';
 import {
@@ -33,6 +34,8 @@ const WINDOWS: PredictionWindow[] = [3, 5, 10, 15];
 
 export const MatchDetailView: React.FC<{
   match: MatchSnapshot;
+  homeHistory?: TeamHistoricalProfile | null;
+  awayHistory?: TeamHistoricalProfile | null;
   onBack: () => void;
   onRefreshMatch: () => void;
   onLogCardForecast: (f: NextCardForecast) => void;
@@ -41,6 +44,8 @@ export const MatchDetailView: React.FC<{
   onLogValueBet: (v: ValueBetOpportunity) => void;
 }> = ({
   match,
+  homeHistory,
+  awayHistory,
   onBack,
   onRefreshMatch,
   onLogCardForecast,
@@ -51,8 +56,8 @@ export const MatchDetailView: React.FC<{
   const [windowMin, setWindowMin] = useState<PredictionWindow>(5);
 
   const nextCardForecast = useMemo(
-    () => analyzeNextCard(match, windowMin, match.timeline),
-    [match, windowMin]
+    () => analyzeNextCard(match, windowMin, match.timeline, homeHistory, awayHistory),
+    [match, windowMin, homeHistory, awayHistory]
   );
 
   const radarPredictions = useMemo(
@@ -63,25 +68,21 @@ export const MatchDetailView: React.FC<{
     [match, windowMin]
   );
 
-  const allMarkets = useMemo(() => analyzeMarkets(match), [match]);
+  const allMarkets = useMemo(
+    () => analyzeMarkets(match, homeHistory, awayHistory),
+    [match, homeHistory, awayHistory]
+  );
   const eligibleMarkets = useMemo(
-    () =>
-      allMarkets
-        .filter(
-          (m) =>
-            m.confidence !== 'Baja' &&
-            isAboveMinHitRate(m.modelProbability) &&
-            m.modelProbability <= MAX_REASONABLE_MARKET_PROB &&
-            (m.realDecimalOdds == null || m.realDecimalOdds >= MIN_MARKET_ODDS)
-        )
-        .sort((a, b) => b.modelProbability - a.modelProbability)
-        .slice(0, 4),
+    () => selectSmartMatchPicks(allMarkets, 4),
     [allMarkets]
   );
 
   const valueBets = useMemo(
     () =>
-      detectValueBets(match, allMarkets.filter((m) => m.confidence !== 'Baja'))
+      detectValueBets(
+        match,
+        allMarkets.filter((m) => m.confidence !== 'Baja' && m.hasIndividualEvidence !== false)
+      )
         .filter(
           (v) =>
             v.confidence !== 'Baja' &&
@@ -90,7 +91,9 @@ export const MatchDetailView: React.FC<{
         )
         .sort(
           (a, b) =>
-            b.modelProbability - a.modelProbability || b.expectedValue - a.expectedValue
+            Number(b.isConfirmedValueBet) - Number(a.isConfirmedValueBet) ||
+            b.expectedValue - a.expectedValue ||
+            b.modelProbability - a.modelProbability
         ),
     [match, allMarkets]
   );
@@ -188,8 +191,20 @@ export const MatchDetailView: React.FC<{
             <div className="mono" style={{ fontSize: 11, color: 'var(--slate)' }}>Visitante</div>
           </div>
         </div>
+        {(match.venueName || match.homeFormSummary || match.headToHeadSummary || match.absencesNote) && (
+          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: 'var(--slate)' }}>
+            {match.venueName && <div>Estadio: {match.venueName}</div>}
+            {(match.homeFormSummary || match.awayFormSummary) && (
+              <div>
+                Forma liga: {match.homeShortName} ({match.homeFormSummary ?? 'N/D'}) • {match.awayShortName} ({match.awayFormSummary ?? 'N/D'})
+              </div>
+            )}
+            {match.headToHeadSummary && <div>{match.headToHeadSummary}</div>}
+            {match.absencesNote && <div style={{ color: 'var(--amber)' }}>Bajas: {match.absencesNote}</div>}
+          </div>
+        )}
         {match.missingMetrics.length > 0 && (
-          <div style={{ marginTop: 12, fontSize: 11, color: 'var(--amber)' }}>
+          <div style={{ marginTop: 10, fontSize: 11, color: 'var(--amber)' }}>
             Métricas no provistas por el feed actual: {match.missingMetrics.join(', ')}
           </div>
         )}
@@ -317,30 +332,38 @@ export const MatchDetailView: React.FC<{
       )}
 
       {/* Value Bets & Mercados */}
-      {valueBets.length > 0 && (
-        <>
-          <div className="display" style={{ fontSize: 16, fontWeight: 700 }}>
-            Value Bets del Partido
-          </div>
-          <div className="cards-grid-2">
-            {valueBets.map((vb) => (
-              <ValueBetCard
-                key={`${vb.marketName}_${vb.selection}`}
-                opportunity={vb}
-                onLogValueBet={() => onLogValueBet(vb)}
-              />
-            ))}
-          </div>
-        </>
+      <div className="display" style={{ fontSize: 16, fontWeight: 700 }}>
+        Valor Matemático del Partido
+      </div>
+      {match.odds == null ? (
+        <EmptyDataNotice
+          title="SIN CUOTAS REALES DISPONIBLES"
+          subtitle="Sin cuotas decimales de casas para este partido. El modelo muestra únicamente predicciones estadísticas reales sin inventar cuotas."
+        />
+      ) : valueBets.filter((v) => v.isConfirmedValueBet).length === 0 ? (
+        <EmptyDataNotice
+          title="NO HAY PICKS CON VALOR MATEMÁTICO CONFIRMADO"
+          subtitle="Las cuotas reales disponibles no ofrecen ventaja matemática suficiente frente a las probabilidades del modelo."
+        />
+      ) : (
+        <div className="cards-grid-2">
+          {valueBets.map((vb) => (
+            <ValueBetCard
+              key={`${vb.marketName}_${vb.selection}`}
+              opportunity={vb}
+              onLogValueBet={() => onLogValueBet(vb)}
+            />
+          ))}
+        </div>
       )}
 
       <div className="display" style={{ fontSize: 16, fontWeight: 700 }}>
-        Mercados Analizados (Top 4 • Mayor % de acierto primero)
+        Selección Inteligente de Mercados (Sin Redundancias • Máx. 4)
       </div>
       {eligibleMarkets.length === 0 ? (
         <EmptyDataNotice
-          title="Sin mercados > 65% disponibles para este encuentro"
-          subtitle="Solo se muestran los 4 mercados razonables con mayor porcentaje de acierto (> 65%)."
+          title="NO HAY PICKS CON VALOR MATEMÁTICO CONFIRMADO"
+          subtitle="No hay mercados con evidencia estadística individual suficiente (> 65% sin líneas forzadas o datos insuficientes en este encuentro)."
         />
       ) : (
         <div className="cards-grid-2">

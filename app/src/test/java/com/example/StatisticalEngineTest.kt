@@ -252,4 +252,260 @@ class StatisticalEngineTest {
         assertTrue(ids.containsAll(listOf("ned_1", "bel_1", "por_1", "uefa_ucl", "conmebol_lib", "conmebol_sud")))
         assertTrue(CompetitionCatalog.allCompetitions.size >= 30)
     }
+
+    @Test
+    fun `empty live telemetry and missing history emits zero fabricated picks`() {
+        val comp = CompetitionCatalog.byId("eng_1")!!
+        val blankMatch = makeMatch(
+            id = "blank_1",
+            comp = comp,
+            status = MatchStatus.SCHEDULED,
+            minute = 0,
+            homeName = "Team Alpha",
+            awayName = "Team Beta"
+        )
+        val raw = StatisticalPredictionEngine.analyzeMarkets(blankMatch, null, null)
+        val smart = StatisticalPredictionEngine.selectSmartMatchPicks(raw, 4)
+        assertTrue("Sin estadísticas ni historial no debe fabricar mercados", raw.isEmpty())
+        assertTrue("Sin evidencia individual debe devolver 0 picks", smart.isEmpty())
+    }
+
+    @Test
+    fun `teamNamesMatch avoids Manchester collision and handles accents`() {
+        assertTrue(
+            com.example.data.remote.LiveMatchMapper.teamNamesMatch("Atlético de Madrid", "Atletico Madrid")
+        )
+        assertFalse(
+            com.example.data.remote.LiveMatchMapper.teamNamesMatch("Manchester City", "Manchester United")
+        )
+    }
+
+    @Test
+    fun `ten distinct match profiles produce genuinely different non-correlated picks`() {
+        val eng = CompetitionCatalog.byId("eng_1")!!
+        val esp = CompetitionCatalog.byId("esp_1")!!
+        val ucl = CompetitionCatalog.byId("uefa_ucl")!!
+
+        // 1. Choque ofensivo de muchos goles (pre-partido con historial real)
+        val highAttackH = hist("h1", "Liverpool", avgGf = 2.6, avgGa = 1.4, last5Gf = 2.8, homeGf = 2.9, avgCorners = 7.4, avgShots = 17.5, avgSot = 6.8)
+        val highAttackA = hist("a1", "Tottenham", avgGf = 2.2, avgGa = 1.9, last5Gf = 2.4, awayGf = 2.0, avgCorners = 5.9, avgShots = 14.2, avgSot = 5.4)
+        val p1 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch("m1", eng, MatchStatus.SCHEDULED, 0, "Liverpool", "Tottenham"),
+                highAttackH,
+                highAttackA
+            ),
+            4
+        )
+
+        // 2. Duelo táctico muy cerrado y defensivo
+        val tightH = hist("h2", "Getafe", avgGf = 0.7, avgGa = 0.6, last5Gf = 0.6, homeGf = 0.8, avgCorners = 3.1, avgShots = 7.8, avgSot = 2.3)
+        val tightA = hist("a2", "Osasuna", avgGf = 0.8, avgGa = 0.7, last5Gf = 0.6, awayGf = 0.6, avgCorners = 3.3, avgShots = 8.1, avgSot = 2.4)
+        val p2 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch("m2", esp, MatchStatus.SCHEDULED, 0, "Getafe", "Osasuna"),
+                tightH,
+                tightA
+            ),
+            4
+        )
+
+        // 3. Favorito local dominante (sin rival fuerte)
+        val domH = hist("h3", "Bayern", avgGf = 3.1, avgGa = 0.5, last5Gf = 3.4, homeGf = 3.5)
+        val weakA = hist("a3", "Underdog", avgGf = 0.6, avgGa = 2.7, last5Gf = 0.4, awayGf = 0.4)
+        val p3 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch("m3", ucl, MatchStatus.SCHEDULED, 0, "Bayern", "Underdog"),
+                domH,
+                weakA
+            ),
+            4
+        )
+
+        // 4. Visitante dominante claro
+        val weakH = hist("h4", "HostWeak", avgGf = 0.5, avgGa = 2.5, homeGf = 0.6)
+        val domA = hist("a4", "Real Madrid", avgGf = 2.8, avgGa = 0.6, awayGf = 2.7)
+        val p4 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch("m4", esp, MatchStatus.SCHEDULED, 0, "HostWeak", "Real Madrid"),
+                weakH,
+                domA
+            ),
+            4
+        )
+
+        // 5. Partido en vivo con lluvia de córners por bandas
+        val p5 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch(
+                    "m5", eng, MatchStatus.LIVE, 55, "Arsenal", "Brighton",
+                    homeScore = 1, awayScore = 1,
+                    statsHome = TeamStats(possessionPct = 62, cornersTotal = 8, shotsTotal = 14, shotsOnTarget = 5),
+                    statsAway = TeamStats(possessionPct = 38, cornersTotal = 5, shotsTotal = 9, shotsOnTarget = 3)
+                )
+            ),
+            4
+        )
+
+        // 6. Partido en vivo casi sin córners (posesión estéril en medio campo)
+        val p6 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch(
+                    "m6", esp, MatchStatus.LIVE, 62, "Celta", "Betis",
+                    homeScore = 0, awayScore = 0,
+                    statsHome = TeamStats(possessionPct = 51, cornersTotal = 1, shotsTotal = 4, shotsOnTarget = 1),
+                    statsAway = TeamStats(possessionPct = 49, cornersTotal = 2, shotsTotal = 3, shotsOnTarget = 1)
+                )
+            ),
+            4
+        )
+
+        // 7. Tiroteo ofensivo en vivo (muchos remates y a puerta)
+        val p7 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch(
+                    "m7", ucl, MatchStatus.LIVE, 50, "PSG", "Inter",
+                    homeScore = 2, awayScore = 1,
+                    statsHome = TeamStats(possessionPct = 58, shotsTotal = 16, shotsOnTarget = 8, cornersTotal = 4),
+                    statsAway = TeamStats(possessionPct = 42, shotsTotal = 12, shotsOnTarget = 6, cornersTotal = 3)
+                )
+            ),
+            4
+        )
+
+        // 8. Derbi caliente de muchas faltas, tarjetas y árbitro estricto
+        val p8 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch(
+                    "m8", esp, MatchStatus.LIVE, 58, "Sevilla", "Atletico",
+                    homeScore = 1, awayScore = 1,
+                    statsHome = TeamStats(yellowCards = 3, fouls = 12, shotsTotal = 6, shotsOnTarget = 2),
+                    statsAway = TeamStats(yellowCards = 3, fouls = 13, shotsTotal = 5, shotsOnTarget = 2),
+                    referee = RefereeInfo("Mateu", avgCardsPerMatch = 5.8)
+                )
+            ),
+            4
+        )
+
+        // 9. Primer tiempo en curso 0-0 con ritmo altísimo
+        val p9 = StatisticalPredictionEngine.selectSmartMatchPicks(
+            StatisticalPredictionEngine.analyzeMarkets(
+                makeMatch(
+                    "m9", eng, MatchStatus.LIVE, 22, "City", "Villa",
+                    homeScore = 0, awayScore = 0,
+                    statsHome = TeamStats(possessionPct = 68, shotsTotal = 9, shotsOnTarget = 4, cornersTotal = 5),
+                    statsAway = TeamStats(possessionPct = 32, shotsTotal = 2, shotsOnTarget = 1, cornersTotal = 1)
+                )
+            ),
+            4
+        )
+
+        // 10. Partido empatado equilibrado (no debe emitir Doble Oportunidad 1X por defecto)
+        val evenH = hist("h10", "EvenHome", avgGf = 1.3, avgGa = 1.2, last5Gf = 1.2)
+        val evenA = hist("a10", "EvenAway", avgGf = 1.3, avgGa = 1.2, last5Gf = 1.2)
+        val raw10 = StatisticalPredictionEngine.analyzeMarkets(
+            makeMatch("m10", eng, MatchStatus.SCHEDULED, 0, "EvenHome", "EvenAway"),
+            evenH,
+            evenA
+        )
+        assertTrue(
+            "Partido equilibrado no debe forzar Doble Oportunidad 1X/X2",
+            raw10.none { it.marketName == "Doble oportunidad" }
+        )
+
+        val profiles = listOf(p1, p2, p3, p4, p5, p6, p7, p8, p9)
+        val signatures = profiles.map { list ->
+            list.joinToString("|") { "${it.marketName}:${it.selection}" }
+        }.toSet()
+
+        assertTrue("Los distintos perfiles deben generar recomendaciones variadas", signatures.size >= 6)
+        assertTrue("El partido defensivo debe priorizar Menos de goles", p2.any { it.selection.startsWith("Menos de") })
+        assertTrue("El favorito visitante no debe recomendar 1X", p4.none { it.selection.startsWith("1X") })
+        assertTrue("El derbi con faltas y árbitro estricto debe incluir tarjetas", p8.any { it.category == MarketCategory.CARDS })
+
+        // Verificar que no hay duplicados dentro del mismo grupo de correlación
+        profiles.forEach { picks ->
+            val groups = picks.map { it.correlationGroup }
+            assertEquals("No debe haber dos picks del mismo grupo correlacionado", groups.size, groups.toSet().size)
+        }
+    }
+
+    private fun hist(
+        id: String,
+        name: String,
+        avgGf: Double,
+        avgGa: Double,
+        last5Gf: Double = avgGf,
+        homeGf: Double = avgGf,
+        awayGf: Double = avgGf,
+        avgCorners: Double? = null,
+        avgShots: Double? = null,
+        avgSot: Double? = null
+    ) = TeamHistoricalProfile(
+        teamId = id,
+        teamName = name,
+        sampleSize = 10,
+        matches = emptyList(),
+        avgGoalsFor = avgGf,
+        avgGoalsAgainst = avgGa,
+        last5AvgGoalsFor = last5Gf,
+        last5AvgGoalsAgainst = avgGa,
+        homeAvgGoalsFor = homeGf,
+        homeAvgGoalsAgainst = avgGa,
+        awayAvgGoalsFor = awayGf,
+        awayAvgGoalsAgainst = avgGa,
+        avgCorners = avgCorners,
+        avgCornersFirstHalf = null,
+        avgShots = avgShots,
+        avgShotsOnTarget = avgSot,
+        avgCards = null,
+        dataSource = DataProviderSource.ESPN_LIVE,
+        missingNote = null
+    )
+
+    private fun makeMatch(
+        id: String,
+        comp: CompetitionInfo,
+        status: MatchStatus,
+        minute: Int,
+        homeName: String,
+        awayName: String,
+        homeScore: Int? = null,
+        awayScore: Int? = null,
+        statsHome: TeamStats = TeamStats(),
+        statsAway: TeamStats = TeamStats(),
+        referee: RefereeInfo? = null
+    ) = MatchSnapshot(
+        id = id,
+        competition = comp,
+        season = "2026/27",
+        roundOrMatchday = "J15",
+        isKnockout = false,
+        status = status,
+        minute = minute,
+        clockDisplay = if (status == MatchStatus.LIVE) "$minute'" else "19:00",
+        homeTeamId = "${id}_h",
+        homeTeamName = homeName,
+        homeShortName = homeName.take(3).uppercase(),
+        homeLogoUrl = null,
+        awayTeamId = "${id}_a",
+        awayTeamName = awayName,
+        awayShortName = awayName.take(3).uppercase(),
+        awayLogoUrl = null,
+        homeScore = homeScore,
+        awayScore = awayScore,
+        halfTimeHomeScore = null,
+        halfTimeAwayScore = null,
+        startTimeIso = "",
+        startTimeEpochMs = 0L,
+        statsHome = statsHome,
+        statsAway = statsAway,
+        events = emptyList(),
+        timeline = emptyList(),
+        odds = null,
+        lastUpdatedMs = System.currentTimeMillis(),
+        dataSource = DataProviderSource.ESPN_LIVE,
+        missingMetrics = emptyList(),
+        referee = referee
+    )
 }

@@ -32,7 +32,8 @@ import {
   generateRadarPredictions,
   isAboveMinHitRate,
   MAX_REASONABLE_MARKET_PROB,
-  MIN_MARKET_ODDS
+  MIN_MARKET_ODDS,
+  selectSmartMatchPicks
 } from './engines/statisticalEngine';
 import {
   appendPredictionLog,
@@ -45,6 +46,7 @@ import {
 import {
   enrichEspnMatchSummary,
   fetchLiveCompetitions,
+  fetchTeamHistoriesForMatches,
   fetchTeamHistory,
   loadProviderKeys,
   saveProviderKeys
@@ -153,7 +155,10 @@ export default function App() {
   const [dismissedSurgeIds, setDismissedSurgeIds] = useState<Set<string>>(new Set());
   const [probabilitySurges, setProbabilitySurges] = useState<ProbabilitySurgeEvent[]>([]);
 
-  // Historical comparison state
+  // Historical comparison state & per-match history cache for individual modeling
+  const [historiesByMatchId, setHistoriesByMatchId] = useState<
+    Record<string, { home: TeamHistoricalProfile | null; away: TeamHistoricalProfile | null }>
+  >({});
   const [histMatchId, setHistMatchId] = useState<string | null>(null);
   const [histSampleSize, setHistSampleSize] = useState<number>(10);
   const [histLoading, setHistLoading] = useState(false);
@@ -181,6 +186,13 @@ export default function App() {
     setMatches(result.matches);
     setDiagnostics(result.diagnostics);
     setIsSyncing(false);
+
+    // Preload real per-team historical profiles asynchronously for top active matches
+    if (result.matches.length > 0) {
+      fetchTeamHistoriesForMatches(result.matches, 16).then((loaded) => {
+        setHistoriesByMatchId((prev) => ({ ...prev, ...loaded }));
+      });
+    }
   }, [filters.selectedCompetitionId, filters.selectedCountry, filters.dateWindow]);
 
   useEffect(() => {
@@ -269,16 +281,17 @@ export default function App() {
       matches
         .filter((m) => m.status !== 'FINISHED' && m.status !== 'POSTPONED')
         .slice(0, 35)
-        .flatMap((m) => analyzeMarkets(m))
-        .filter(
-          (m) =>
-            m.confidence !== 'Baja' &&
-            isAboveMinHitRate(m.modelProbability) &&
-            m.modelProbability <= MAX_REASONABLE_MARKET_PROB &&
-            (m.realDecimalOdds == null || m.realDecimalOdds >= MIN_MARKET_ODDS)
-        )
-        .sort((a, b) => b.modelProbability - a.modelProbability),
-    [matches]
+        .flatMap((m) => {
+          const hist = historiesByMatchId[m.id];
+          const raw = analyzeMarkets(m, hist?.home, hist?.away);
+          return selectSmartMatchPicks(raw, 4);
+        })
+        .sort(
+          (a, b) =>
+            (b.expectedValue ?? -1) - (a.expectedValue ?? -1) ||
+            b.modelProbability - a.modelProbability
+        ),
+    [matches, historiesByMatchId]
   );
 
   const allValueBets = useMemo(
@@ -286,7 +299,10 @@ export default function App() {
       matches
         .filter((m) => m.odds != null)
         .flatMap((m) => {
-          const eligible = analyzeMarkets(m).filter((mk) => mk.confidence !== 'Baja');
+          const hist = historiesByMatchId[m.id];
+          const eligible = analyzeMarkets(m, hist?.home, hist?.away).filter(
+            (mk) => mk.confidence !== 'Baja' && mk.hasIndividualEvidence !== false
+          );
           return detectValueBets(m, eligible);
         })
         .filter(
@@ -297,9 +313,11 @@ export default function App() {
         )
         .sort(
           (a, b) =>
-            b.modelProbability - a.modelProbability || b.expectedValue - a.expectedValue
+            Number(b.isConfirmedValueBet) - Number(a.isConfirmedValueBet) ||
+            b.expectedValue - a.expectedValue ||
+            b.modelProbability - a.modelProbability
         ),
-    [matches]
+    [matches, historiesByMatchId]
   );
 
   const highAccuracyRadarPredictions = useMemo(
@@ -355,8 +373,16 @@ export default function App() {
     setRoute('match_detail');
     const found = matches.find((m) => m.id === matchId);
     if (found) {
-      const updated = await enrichEspnMatchSummary(found);
+      const [updated, homeH, awayH] = await Promise.all([
+        enrichEspnMatchSummary(found),
+        fetchTeamHistory(found.competition, found.homeTeamId, found.homeTeamName, 10),
+        fetchTeamHistory(found.competition, found.awayTeamId, found.awayTeamName, 10)
+      ]);
       setMatches((prev) => prev.map((m) => (m.id === matchId ? updated : m)));
+      setHistoriesByMatchId((prev) => ({
+        ...prev,
+        [matchId]: { home: homeH, away: awayH }
+      }));
     }
   }, [matches]);
 
@@ -992,11 +1018,11 @@ export default function App() {
                 return true;
               }).length === 0 ? (
                 <EmptyDataNotice
-                  title="Sin picks > 65% con cuota ≥ 1.50 disponibles"
+                  title="NO HAY PICKS CON VALOR MATEMÁTICO CONFIRMADO"
                   subtitle={
                     diagnostics.oddsApiConfigured
-                      ? 'Ningún mercado razonable con cuota real ≥ 1.50 supera actualmente el 65% de acierto estimado.'
-                      : 'Configura tu clave ODDS_API_KEY (The Odds API v4) en Claves API opcionales para comparar picks > 65% contra cuotas reales de casas (≥ 1.50).'
+                      ? 'Ningún mercado evaluado con evidencia individual y cuota real ≥ 1.50 ofrece valor esperado positivo suficiente.'
+                      : 'Sin proveedor de cuotas activo (ODDS_API_KEY). El motor no inventa cuotas; muestra predicciones estadísticas en la ficha de cada partido.'
                   }
                 />
               ) : (
@@ -1271,6 +1297,8 @@ export default function App() {
           {route === 'match_detail' && selectedMatch && (
             <MatchDetailView
               match={selectedMatch}
+              homeHistory={historiesByMatchId[selectedMatch.id]?.home ?? null}
+              awayHistory={historiesByMatchId[selectedMatch.id]?.away ?? null}
               onBack={() => setRoute('dashboard')}
               onRefreshMatch={() => openMatchDetail(selectedMatch.id)}
               onLogCardForecast={handleLogCardForecast}

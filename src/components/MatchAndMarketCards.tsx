@@ -436,7 +436,8 @@ export const ValueBetCard: React.FC<{
         }}
       >
         <div style={{ fontSize: 11, color: 'var(--slate)' }}>
-          Casa: {opportunity.bookmaker} • Margen seg: {(opportunity.safetyMargin * 100).toFixed(1)}%
+          Casa: {opportunity.bookmaker} • Dif: {(opportunity.probabilityDifference * 100 >= 0 ? '+' : '')}
+          {(opportunity.probabilityDifference * 100).toFixed(1)} pp • Confianza {opportunity.confidence}
         </div>
         {opportunity.isConfirmedValueBet && (
           <button
@@ -449,6 +450,18 @@ export const ValueBetCard: React.FC<{
           </button>
         )}
       </div>
+      {opportunity.supportingStats && opportunity.supportingStats.length > 0 && (
+        <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 11, color: 'var(--slate)' }}>
+          {opportunity.supportingStats.slice(0, 2).map((s, idx) => (
+            <li key={idx}>{s}</li>
+          ))}
+        </ul>
+      )}
+      {opportunity.mainRisks && opportunity.mainRisks.length > 0 && (
+        <div style={{ marginTop: 6, fontSize: 11, color: 'var(--amber)' }}>
+          Riesgo principal: {opportunity.mainRisks[0]}
+        </div>
+      )}
     </div>
   );
 };
@@ -479,17 +492,47 @@ export const MarketAnalysisCard: React.FC<{
         </div>
 
         <span className="pill" style={{ fontSize: 15, color: accent, background: 'rgba(255,255,255,0.06)', border: `1px solid ${accent}` }}>
-          {hitPct}% Acierto
+          {hitPct}% Est.
         </span>
       </div>
 
       <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+        <span className="pill" style={{ color: accent, background: 'rgba(255,255,255,0.06)' }}>
+          Confianza: {market.confidence}
+        </span>
         <span className="pill" style={{ color: 'var(--cyan)', background: 'var(--deep-cyan)' }}>
           Cuota justa: {market.fairOdds.toFixed(2)}
         </span>
         {market.realDecimalOdds != null && (
           <span className="pill" style={{ color: 'var(--neon-green)', background: 'var(--deep-emerald)' }}>
-            Cuota casa: {market.realDecimalOdds.toFixed(2)}
+            Cuota real: {market.realDecimalOdds.toFixed(2)}
+          </span>
+        )}
+        {market.impliedProbability != null && (
+          <span className="pill" style={{ color: 'var(--slate)', background: 'var(--elevated)' }}>
+            Implícita: {Math.round(market.impliedProbability * 100)}%
+          </span>
+        )}
+        {market.edgePointsPct != null && (
+          <span
+            className="pill"
+            style={{
+              color: market.edgePointsPct >= 0 ? 'var(--neon-green)' : 'var(--amber)',
+              background: 'var(--elevated)'
+            }}
+          >
+            Dif: {market.edgePointsPct >= 0 ? '+' : ''}{market.edgePointsPct.toFixed(1)} pp
+          </span>
+        )}
+        {market.expectedValue != null && (
+          <span
+            className="pill"
+            style={{
+              color: market.expectedValue > 0 ? 'var(--neon-green)' : 'var(--crimson)',
+              background: 'var(--elevated)'
+            }}
+          >
+            EV: {market.expectedValue >= 0 ? '+' : ''}{(market.expectedValue * 100).toFixed(1)}%
           </span>
         )}
       </div>
@@ -499,6 +542,12 @@ export const MarketAnalysisCard: React.FC<{
           <li key={i}>{d}</li>
         ))}
       </ul>
+
+      {market.mainRisks && market.mainRisks.length > 0 && (
+        <div style={{ marginTop: 6, fontSize: 11, color: 'var(--amber)' }}>
+          Riesgos: {market.mainRisks.join(' • ')}
+        </div>
+      )}
 
       {market.dataSufficiencyNote && (
         <div style={{ marginTop: 6, fontSize: 11, color: 'var(--amber)' }}>

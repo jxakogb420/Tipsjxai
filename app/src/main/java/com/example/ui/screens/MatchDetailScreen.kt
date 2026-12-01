@@ -163,6 +163,22 @@ fun MatchDetailScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateText
                         )
+                        val contextBits = listOfNotNull(
+                            match.venueName?.let { "Estadio: $it" },
+                            if (!match.homeFormSummary.isNullOrBlank() && !match.awayFormSummary.isNullOrBlank()) {
+                                "Récord: ${match.homeShortName} ${match.homeFormSummary} vs ${match.awayShortName} ${match.awayFormSummary}"
+                            } else null,
+                            match.headToHeadSummary,
+                            match.absencesNote?.let { "Bajas: $it" }
+                        )
+                        if (contextBits.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = contextBits.joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricCyan
+                            )
+                        }
                     }
                 }
             }
@@ -307,8 +323,8 @@ fun MatchDetailScreen(
             if (topFourMarkets.isEmpty()) {
                 item {
                     EmptyDataNotice(
-                        title = "Sin mercados > 65% disponibles",
-                        subtitle = "No hay mercados razonables con probabilidad estimada superior al 65% y cuota ≥ 1.50 para este encuentro."
+                        title = "NO HAY PICKS CON VALOR MATEMÁTICO CONFIRMADO",
+                        subtitle = "No hay mercados no correlacionados con evidencia estadística individual suficiente (> 65% de acierto y cuota ≥ 1.50) para este encuentro."
                     )
                 }
             } else {
@@ -330,14 +346,14 @@ fun MatchDetailScreen(
                 item {
                     EmptyDataNotice(
                         title = "SIN CUOTAS DISPONIBLES",
-                        subtitle = "No se han recibido cuotas decimales reales para este partido."
+                        subtitle = "No se han recibido cuotas decimales reales para este partido; se muestran únicamente estimaciones estadísticas sin inventar cuotas."
                     )
                 }
             } else if (detailState.valueBets.isEmpty()) {
                 item {
                     EmptyDataNotice(
-                        title = "SIN VALUE BET DETECTADO",
-                        subtitle = "Las cuotas reales no ofrecen ventaja matemática positiva sobre el modelo."
+                        title = "NO HAY PICKS CON VALOR MATEMÁTICO CONFIRMADO",
+                        subtitle = "Las cuotas reales no ofrecen ventaja matemática positiva verificada sobre el modelo."
                     )
                 }
             } else {

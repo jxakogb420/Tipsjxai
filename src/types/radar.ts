@@ -89,8 +89,12 @@ export interface BookmakerOdds {
   homeWin?: number | null;
   draw?: number | null;
   awayWin?: number | null;
+  over15?: number | null;
+  under15?: number | null;
   over25?: number | null;
   under25?: number | null;
+  over35?: number | null;
+  under35?: number | null;
   bttsYes?: number | null;
   bttsNo?: number | null;
   cornersOver95?: number | null;
@@ -159,6 +163,13 @@ export interface MatchSnapshot {
   missingMetrics: string[];
   referee?: RefereeInfo | null;
   playerDiscipline: PlayerDisciplineStat[];
+  homeFormSummary?: string | null;
+  awayFormSummary?: string | null;
+  homeRecord?: { wins: number; draws: number; losses: number } | null;
+  awayRecord?: { wins: number; draws: number; losses: number } | null;
+  venueName?: string | null;
+  headToHeadSummary?: string | null;
+  absencesNote?: string | null;
 }
 
 export interface HistoricalMatchSummary {
@@ -169,6 +180,10 @@ export interface HistoricalMatchSummary {
   isHome: boolean;
   goalsFor: number;
   goalsAgainst: number;
+  cornersFor?: number | null;
+  shotsFor?: number | null;
+  shotsOnTargetFor?: number | null;
+  cardsFor?: number | null;
 }
 
 export interface TeamHistoricalProfile {
@@ -178,9 +193,16 @@ export interface TeamHistoricalProfile {
   matches: HistoricalMatchSummary[];
   avgGoalsFor: number;
   avgGoalsAgainst: number;
+  last5AvgGoalsFor?: number | null;
+  last5AvgGoalsAgainst?: number | null;
   homeAvgGoalsFor?: number | null;
+  homeAvgGoalsAgainst?: number | null;
   awayAvgGoalsFor?: number | null;
+  awayAvgGoalsAgainst?: number | null;
   avgCorners?: number | null;
+  avgCornersFirstHalf?: number | null;
+  avgShots?: number | null;
+  avgShotsOnTarget?: number | null;
   avgCards?: number | null;
   dataSource: DataProviderSource;
   missingNote?: string | null;
@@ -229,9 +251,16 @@ export interface MarketAnalysis {
   modelProbability: number;
   fairOdds: number;
   realDecimalOdds?: number | null;
+  impliedProbability?: number | null;
+  expectedValue?: number | null;
+  edgePointsPct?: number | null;
   confidence: ConfidenceLevel;
   methodology: string;
   statisticalDrivers: string[];
+  mainRisks?: string[];
+  correlationGroup?: string;
+  selectionRankScore?: number;
+  hasIndividualEvidence?: boolean;
   dataSufficiencyNote?: string | null;
 }
 
@@ -253,6 +282,8 @@ export interface ValueBetOpportunity {
   isConfirmedValueBet: boolean;
   statusLabel: string;
   methodology: string;
+  supportingStats?: string[];
+  mainRisks?: string[];
 }
 
 export type AlertSeverity = 'INFO' | 'MODERATE' | 'HIGH';

@@ -84,8 +84,12 @@ data class BookmakerOdds(
     val homeWin: Double? = null,
     val draw: Double? = null,
     val awayWin: Double? = null,
+    val over15: Double? = null,
+    val under15: Double? = null,
     val over25: Double? = null,
     val under25: Double? = null,
+    val over35: Double? = null,
+    val under35: Double? = null,
     val bttsYes: Double? = null,
     val bttsNo: Double? = null,
     val cornersOver95: Double? = null,
@@ -121,6 +125,12 @@ data class MatchTimePoint(
     val awayCards: Int? = null
 )
 
+data class SeasonRecord(
+    val wins: Int,
+    val draws: Int,
+    val losses: Int
+)
+
 data class MatchSnapshot(
     val id: String,
     val competition: CompetitionInfo,
@@ -153,7 +163,14 @@ data class MatchSnapshot(
     val dataSource: DataProviderSource,
     val missingMetrics: List<String>,
     val referee: RefereeInfo? = null,
-    val playerDiscipline: List<PlayerDisciplineStat> = emptyList()
+    val playerDiscipline: List<PlayerDisciplineStat> = emptyList(),
+    val homeRecord: SeasonRecord? = null,
+    val awayRecord: SeasonRecord? = null,
+    val homeFormSummary: String? = null,
+    val awayFormSummary: String? = null,
+    val venueName: String? = null,
+    val headToHeadSummary: String? = null,
+    val absencesNote: String? = null
 )
 
 data class HistoricalMatchSummary(
@@ -177,8 +194,12 @@ data class TeamHistoricalProfile(
     val matches: List<HistoricalMatchSummary>,
     val avgGoalsFor: Double,
     val avgGoalsAgainst: Double,
+    val last5AvgGoalsFor: Double? = null,
+    val last5AvgGoalsAgainst: Double? = null,
     val homeAvgGoalsFor: Double?,
+    val homeAvgGoalsAgainst: Double? = null,
     val awayAvgGoalsFor: Double?,
+    val awayAvgGoalsAgainst: Double? = null,
     val avgCorners: Double?,
     val avgCornersFirstHalf: Double?,
     val avgShots: Double?,

@@ -21,6 +21,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class FeedDiagnostics(
     val connectionStatus: ConnectionStatus = ConnectionStatus.SYNCING,
@@ -48,6 +49,7 @@ class SportsDataRepository(
     private var lastFetchEpochMs: Long = 0L
     private var lastOddsFetchEpochMs: Long = 0L
     private val oddsCache = mutableMapOf<String, BookmakerOdds>()
+    private val teamHistoryCache = ConcurrentHashMap<String, Pair<Long, TeamHistoricalProfile?>>()
 
     private val _matches = MutableStateFlow<List<MatchSnapshot>>(emptyList())
     val matches: StateFlow<List<MatchSnapshot>> = _matches.asStateFlow()
@@ -96,11 +98,6 @@ class SportsDataRepository(
 
             try {
                 val dateParam = formatDateParam(dateWindow)
-
-                if (currentDiag.oddsApiConfigured && (force || now - lastOddsFetchEpochMs > 60_000L)) {
-                    refreshOddsForCompetitions(competitions)
-                    lastOddsFetchEpochMs = System.currentTimeMillis()
-                }
 
                 val collected = mutableListOf<MatchSnapshot>()
                 var anyNetworkSuccess = false
@@ -159,16 +156,24 @@ class SportsDataRepository(
                     }
                 }
 
-                // Enriquecimiento en vivo (estadísticas, eventos y cuotas reales)
+                // Priorizar The Odds API sobre competiciones con partidos reales activos en esta ventana
+                if (currentDiag.oddsApiConfigured && (force || now - lastOddsFetchEpochMs > 60_000L)) {
+                    val activeComps = collected.map { it.competition }.distinctBy { it.id }
+                    refreshOddsForCompetitions(if (activeComps.isNotEmpty()) activeComps else competitions)
+                    lastOddsFetchEpochMs = System.currentTimeMillis()
+                }
+
+                // Enriquecimiento en vivo y pre-partido (estadísticas, bajas, H2H, eventos y cuotas reales)
                 val enriched = coroutineScope {
-                    collected.map { match ->
+                    collected.mapIndexed { idx, match ->
                         async {
                             val withOdds = attachRealOddsIfAvailable(match)
-                            val needsLiveStats = withOdds.status == MatchStatus.LIVE ||
+                            val needsSummary = withOdds.status == MatchStatus.LIVE ||
                                 withOdds.status == MatchStatus.HALFTIME ||
-                                withOdds.status == MatchStatus.FINISHED
+                                withOdds.status == MatchStatus.FINISHED ||
+                                (withOdds.status == MatchStatus.SCHEDULED && idx < 18)
                             when {
-                                !needsLiveStats -> withOdds
+                                !needsSummary -> withOdds
                                 withOdds.dataSource == DataProviderSource.ESPN_LIVE ->
                                     enrichEspnMatchSummary(withOdds)
                                 withOdds.dataSource == DataProviderSource.API_FOOTBALL &&
@@ -273,6 +278,12 @@ class SportsDataRepository(
         limit: Int = 10
     ): TeamHistoricalProfile? = withContext(Dispatchers.IO) {
         if (teamId.isBlank()) return@withContext null
+        val cacheKey = "${competition.espnSlug}:$teamId:$limit"
+        val now = System.currentTimeMillis()
+        val cached = teamHistoryCache[cacheKey]
+        if (cached != null && (now - cached.first) < TEAM_HISTORY_CACHE_TTL_MS) {
+            return@withContext cached.second
+        }
         try {
             val response = NetworkClientFactory.espnService.getTeamSchedule(
                 leagueSlug = competition.espnSlug,
@@ -280,19 +291,46 @@ class SportsDataRepository(
             )
             if (!response.isSuccessful) return@withContext null
             val dto = response.body() ?: return@withContext null
-            LiveMatchMapper.mapEspnTeamScheduleToProfile(
+            val profile = LiveMatchMapper.mapEspnTeamScheduleToProfile(
                 schedule = dto,
                 competition = competition,
                 teamId = teamId,
                 teamName = teamName,
                 limit = limit
             )
+            teamHistoryCache[cacheKey] = System.currentTimeMillis() to profile
+            profile
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed fetching team history for $teamName: ${e.message}")
             null
         }
+    }
+
+    suspend fun preloadHistoriesForMatches(
+        matches: List<MatchSnapshot>,
+        maxMatches: Int = 16
+    ): Map<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>> = withContext(Dispatchers.IO) {
+        val targets = matches
+            .filter { it.status != MatchStatus.FINISHED && it.status != MatchStatus.POSTPONED }
+            .sortedWith(
+                compareBy<MatchSnapshot> {
+                    if (it.status == MatchStatus.LIVE || it.status == MatchStatus.HALFTIME) 0 else 1
+                }.thenByDescending { if (it.odds != null) 1 else 0 }
+            )
+            .take(maxMatches)
+
+        val entries = coroutineScope {
+            targets.map { m ->
+                async {
+                    val hDef = async { fetchTeamHistory(m.competition, m.homeTeamId, m.homeTeamName, 10) }
+                    val aDef = async { fetchTeamHistory(m.competition, m.awayTeamId, m.awayTeamName, 10) }
+                    m.id to (hDef.await() to aDef.await())
+                }
+            }.awaitAll()
+        }
+        entries.toMap()
     }
 
     // --- PROVEEDORES DE RED RETROFIT + MOSHI ---
@@ -474,7 +512,7 @@ class SportsDataRepository(
 
     private suspend fun refreshOddsForCompetitions(competitions: List<CompetitionInfo>) {
         if (!ApiKeyConfig.hasOddsApiKey()) return
-        val keys = competitions.mapNotNull { it.oddsApiSportKey }.distinct().take(4)
+        val keys = competitions.mapNotNull { it.oddsApiSportKey }.distinct().take(12)
         for (sportKey in keys) {
             try {
                 val resp = NetworkClientFactory.oddsApiService.getSportOdds(sportKey = sportKey)
@@ -490,12 +528,11 @@ class SportsDataRepository(
     }
 
     private fun attachRealOddsIfAvailable(match: MatchSnapshot): MatchSnapshot {
-        val hKey = match.homeTeamName.lowercase(Locale.US)
-        val aKey = match.awayTeamName.lowercase(Locale.US)
         val found = oddsCache.entries.firstOrNull { (k, _) ->
             val parts = k.split("_vs_")
-            parts.size == 2 && (hKey.contains(parts[0].take(5)) || parts[0].contains(hKey.take(5))) &&
-                (aKey.contains(parts[1].take(5)) || parts[1].contains(aKey.take(5)))
+            parts.size == 2 &&
+                LiveMatchMapper.teamNamesMatch(match.homeTeamName, parts[0]) &&
+                LiveMatchMapper.teamNamesMatch(match.awayTeamName, parts[1])
         }?.value
         return if (found != null) match.copy(odds = found) else match
     }
@@ -654,6 +691,7 @@ class SportsDataRepository(
 
     companion object {
         private const val TAG = "SportsDataRepository"
+        private const val TEAM_HISTORY_CACHE_TTL_MS = 10 * 60 * 1000L
 
         fun create(context: Context): SportsDataRepository {
             val db = com.example.data.local.RadarDatabase.getInstance(context)

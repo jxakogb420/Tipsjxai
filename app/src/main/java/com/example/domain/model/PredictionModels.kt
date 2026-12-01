@@ -59,9 +59,16 @@ data class MarketAnalysis(
     val modelProbability: Double,
     val fairOdds: Double,
     val realDecimalOdds: Double? = null,
+    val impliedProbability: Double? = null,
+    val expectedValue: Double? = null,
+    val edgePointsPct: Double? = null,
     val confidence: ConfidenceLevel,
     val methodology: String,
     val statisticalDrivers: List<String>,
+    val mainRisks: List<String> = emptyList(),
+    val correlationGroup: String = "",
+    val selectionRankScore: Double = modelProbability,
+    val hasIndividualEvidence: Boolean = true,
     val dataSufficiencyNote: String? = null
 )
 
@@ -82,7 +89,9 @@ data class ValueBetOpportunity(
     val confidence: ConfidenceLevel,
     val isConfirmedValueBet: Boolean,
     val statusLabel: String,
-    val methodology: String
+    val methodology: String,
+    val supportingStats: List<String> = emptyList(),
+    val mainRisks: List<String> = emptyList()
 )
 
 enum class AlertSeverity {

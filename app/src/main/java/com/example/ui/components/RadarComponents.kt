@@ -586,6 +586,10 @@ fun ValueBetCard(
                     }
 
                     TagPill(
+                        text = "Confianza: ${opportunity.confidence.label}",
+                        color = if (opportunity.confidence == ConfidenceLevel.ALTA) NeonPitchGreen else ElectricCyan
+                    )
+                    TagPill(
                         text = "Cuota ≥ 1.50",
                         color = if (isPositive) NeonPitchGreen else SlateText
                     )
@@ -606,6 +610,24 @@ fun ValueBetCard(
                     )
                 }
 
+                if (opportunity.supportingStats.isNotEmpty() || opportunity.mainRisks.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    opportunity.supportingStats.take(2).forEach { st ->
+                        Text(
+                            text = "• $st",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateText
+                        )
+                    }
+                    opportunity.mainRisks.firstOrNull()?.let { risk ->
+                        Text(
+                            text = "Riesgo: $risk",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberAlert
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -619,7 +641,7 @@ fun ValueBetCard(
                             color = SlateText
                         )
                         Text(
-                            text = "Diferencia IA vs Casa: ${if (opportunity.probabilityDifference >= 0) "+" else ""}${"%.1f".format(opportunity.probabilityDifference * 100)}%",
+                            text = "Diferencia IA vs Casa: ${if (opportunity.probabilityDifference >= 0) "+" else ""}${"%.1f".format(opportunity.probabilityDifference * 100)} pp",
                             style = MaterialTheme.typography.labelSmall,
                             color = MutedSlate
                         )

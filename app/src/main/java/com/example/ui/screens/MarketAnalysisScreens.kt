@@ -163,17 +163,46 @@ fun MarketAnalysisCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 TagPill("$pct% Acierto", accent)
-                TagPill("Cuota justa: ${"%.2f".format(market.fairOdds)}", ElectricCyan)
-                if (market.realDecimalOdds != null) {
+                TagPill(
+                    "Confianza: ${market.confidence.label}",
+                    if (market.confidence == ConfidenceLevel.ALTA) NeonPitchGreen else ElectricCyan
+                )
+                TagPill("Justa: ${"%.2f".format(market.fairOdds)}", ElectricCyan)
+            }
+
+            if (market.realDecimalOdds != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TagPill("Cuota casa: ${"%.2f".format(market.realDecimalOdds)}", NeonPitchGreen)
+                    market.impliedProbability?.let { imp ->
+                        TagPill("Implícita: ${(imp * 100).roundToInt()}%", SlateText)
+                    }
+                    market.expectedValue?.let { ev ->
+                        TagPill(
+                            "EV: ${if (ev >= 0) "+" else ""}${"%.1f".format(ev * 100)}%",
+                            if (ev >= 0.03) NeonPitchGreen else AmberAlert
+                        )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
             market.statisticalDrivers.forEach { d ->
                 Text("• $d", style = MaterialTheme.typography.bodySmall, color = SlateText)
+            }
+
+            market.mainRisks.firstOrNull()?.let { risk ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Riesgo principal: $risk",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberAlert
+                )
             }
 
             if (market.dataSufficiencyNote != null) {

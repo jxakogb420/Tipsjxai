@@ -89,6 +89,9 @@ class RadarMainViewModel(
     private val _historyPair = MutableStateFlow<Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>>(null to null)
     val historyPair: StateFlow<Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>> = _historyPair.asStateFlow()
 
+    private val _historiesByMatchId =
+        MutableStateFlow<Map<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>>>(emptyMap())
+
     private val _isLoadingHistory = MutableStateFlow(false)
     val isLoadingHistory: StateFlow<Boolean> = _isLoadingHistory.asStateFlow()
 
@@ -159,41 +162,43 @@ class RadarMainViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val allMarketAnalyses: StateFlow<List<MarketAnalysis>> = allMatches
-        .map { matches ->
-            matches.filter { it.status != MatchStatus.FINISHED && it.status != MatchStatus.POSTPONED }
-                .sortedBy { if (it.status == MatchStatus.LIVE || it.status == MatchStatus.HALFTIME) 0 else 1 }
-                .take(35)
-                .flatMap { m -> StatisticalPredictionEngine.analyzeMarkets(m) }
-                .filter {
-                    it.confidence != ConfidenceLevel.BAJA &&
-                        StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
-                        it.modelProbability <= StatisticalPredictionEngine.MAX_REASONABLE_MARKET_PROB &&
-                        (it.realDecimalOdds == null || it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS)
-                }
-                .sortedByDescending { it.modelProbability }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val allMarketAnalyses: StateFlow<List<MarketAnalysis>> = combine(
+        allMatches,
+        _historiesByMatchId
+    ) { matches, histories ->
+        matches.filter { it.status != MatchStatus.FINISHED && it.status != MatchStatus.POSTPONED }
+            .sortedBy { if (it.status == MatchStatus.LIVE || it.status == MatchStatus.HALFTIME) 0 else 1 }
+            .take(35)
+            .flatMap { m ->
+                val pair = histories[m.id]
+                val raw = StatisticalPredictionEngine.analyzeMarkets(m, pair?.first, pair?.second)
+                StatisticalPredictionEngine.selectSmartMatchPicks(raw, maxPicks = 4)
+            }
+            .sortedByDescending { it.modelProbability }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val allValueBets: StateFlow<List<ValueBetOpportunity>> = allMatches
-        .map { matches ->
-            matches.filter { it.odds != null }
-                .flatMap { m ->
-                    val eligibleMarkets = StatisticalPredictionEngine.analyzeMarkets(m)
-                        .filter { it.confidence != ConfidenceLevel.BAJA }
-                    StatisticalPredictionEngine.detectValueBets(m, eligibleMarkets)
-                }
-                .filter {
-                    it.confidence != ConfidenceLevel.BAJA &&
-                        StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
-                        it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
-                }
-                .sortedWith(
-                    compareByDescending<ValueBetOpportunity> { it.modelProbability }
-                        .thenByDescending { it.expectedValue }
-                )
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val allValueBets: StateFlow<List<ValueBetOpportunity>> = combine(
+        allMatches,
+        _historiesByMatchId
+    ) { matches, histories ->
+        matches.filter { it.odds != null }
+            .flatMap { m ->
+                val pair = histories[m.id]
+                val eligibleMarkets = StatisticalPredictionEngine.analyzeMarkets(m, pair?.first, pair?.second)
+                    .filter { it.confidence != ConfidenceLevel.BAJA }
+                StatisticalPredictionEngine.detectValueBets(m, eligibleMarkets)
+            }
+            .filter {
+                it.confidence != ConfidenceLevel.BAJA &&
+                    StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
+                    it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
+            }
+            .sortedWith(
+                compareByDescending<ValueBetOpportunity> { it.isConfirmedValueBet }
+                    .thenByDescending { it.expectedValue }
+                    .thenByDescending { it.modelProbability }
+            )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val predictionLogsState: StateFlow<FirestoreStreamState<List<PredictionLog>>> =
         auditRepository.observePredictionLogs(currentUserId)
@@ -332,12 +337,24 @@ class RadarMainViewModel(
                 dateWindow = f.dateWindow,
                 force = force
             )
+            val currentMatches = allMatches.value
+            if (currentMatches.isNotEmpty()) {
+                val preloaded = sportsRepository.preloadHistoriesForMatches(currentMatches, maxMatches = 16)
+                if (preloaded.isNotEmpty()) {
+                    _historiesByMatchId.update { it + preloaded }
+                }
+            }
             // Si hay un partido abierto en detalle, refrescar su ficha también
             val openMatchId = _detailState.value.match?.id
             if (openMatchId != null) {
                 val updated = allMatches.value.firstOrNull { it.id == openMatchId }
                 if (updated != null) {
-                    recomputeDetail(updated, _detailState.value.homeHistory, _detailState.value.awayHistory)
+                    val cachedPair = _historiesByMatchId.value[openMatchId]
+                    recomputeDetail(
+                        updated,
+                        _detailState.value.homeHistory ?: cachedPair?.first,
+                        _detailState.value.awayHistory ?: cachedPair?.second
+                    )
                 }
             }
         }
@@ -371,23 +388,27 @@ class RadarMainViewModel(
     fun openMatchDetail(matchId: String) {
         aiJob?.cancel()
         val initial = allMatches.value.firstOrNull { it.id == matchId }
+        val cachedPair = _historiesByMatchId.value[matchId]
         _detailState.value = MatchDetailState(
             match = initial,
             isLoadingDetail = true,
+            homeHistory = cachedPair?.first,
+            awayHistory = cachedPair?.second,
             aiInsight = AiInsightState.Idle
         )
         if (initial != null) {
-            recomputeDetail(initial, null, null)
+            recomputeDetail(initial, cachedPair?.first, cachedPair?.second)
         }
         viewModelScope.launch {
             val fresh = sportsRepository.fetchMatchDetail(matchId) ?: initial
             if (fresh != null) {
                 val homeHist = sportsRepository.fetchTeamHistory(
                     fresh.competition, fresh.homeTeamId, fresh.homeTeamName, 10
-                )
+                ) ?: cachedPair?.first
                 val awayHist = sportsRepository.fetchTeamHistory(
                     fresh.competition, fresh.awayTeamId, fresh.awayTeamName, 10
-                )
+                ) ?: cachedPair?.second
+                _historiesByMatchId.update { it + (fresh.id to (homeHist to awayHist)) }
                 recomputeDetail(fresh, homeHist, awayHist)
             } else {
                 _detailState.update { it.copy(isLoadingDetail = false) }
@@ -421,25 +442,19 @@ class RadarMainViewModel(
             )
         } else null
         val radar = StatisticalPredictionEngine.generateRadarPredictions(match, window, match.timeline)
-        val eligibleMarkets = StatisticalPredictionEngine.analyzeMarkets(match, homeHist, awayHist)
-            .filter { it.confidence != ConfidenceLevel.BAJA }
-        val markets = eligibleMarkets
-            .filter {
-                StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
-                    it.modelProbability <= StatisticalPredictionEngine.MAX_REASONABLE_MARKET_PROB &&
-                    (it.realDecimalOdds == null || it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS)
-            }
+        val rawMarkets = StatisticalPredictionEngine.analyzeMarkets(match, homeHist, awayHist)
+        val markets = StatisticalPredictionEngine.selectSmartMatchPicks(rawMarkets, maxPicks = 4)
             .sortedByDescending { it.modelProbability }
-            .take(4)
-        val valueBets = StatisticalPredictionEngine.detectValueBets(match, eligibleMarkets)
+        val valueBets = StatisticalPredictionEngine.detectValueBets(match, rawMarkets)
             .filter {
                 it.confidence != ConfidenceLevel.BAJA &&
                     StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
                     it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
             }
             .sortedWith(
-                compareByDescending<ValueBetOpportunity> { it.modelProbability }
+                compareByDescending<ValueBetOpportunity> { it.isConfirmedValueBet }
                     .thenByDescending { it.expectedValue }
+                    .thenByDescending { it.modelProbability }
             )
         val alerts = StatisticalPredictionEngine.detectMomentumAlerts(match, match.timeline)
 

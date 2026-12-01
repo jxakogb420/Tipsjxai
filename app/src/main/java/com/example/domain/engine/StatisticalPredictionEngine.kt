@@ -8,14 +8,15 @@ import kotlin.math.*
 /**
  * Motor estadístico modular para análisis probabilístico de fútbol en tiempo real.
  *
- * Separa explícitamente los modelos por mercado y acontecimiento:
- * - Goles, remates, córners y ataques peligrosos: Proceso de Poisson dinámico no homogéneo + riesgos en competencia.
- * - Tarjetas y faltas: Regresión logística de riesgo disciplinario dependiente de estado del marcador y ritmo.
+ * Modela cada mercado con distribuciones independientes y sin promedios genéricos por defecto:
+ * - Goles y Resultado 1X2 / DNB / 1X / X2: Poisson bivariado con ajuste Dixon-Coles para marcadores bajos.
+ * - Córners, Remates, Remates a Puerta y Tarjetas: Binomial Negativa (Gamma-Poisson) para capturar sobredispersión.
  * - Value Bets: Comparación matemática estricta contra cuotas decimales reales (1 / cuota, EV = P * cuota - 1).
- * - Cambios de ritmo: Análisis diferencial sobre ventanas reales de 5, 10 y 15 minutos almacenadas en Room.
+ * - Selección Inteligente: Eliminación de mercados correlacionados/redundantes y descarte por falta de evidencia individual.
  */
 object StatisticalPredictionEngine {
 
+    const val MIN_VALUE_BET_EV = 0.03
     const val MIN_MARKET_ODDS = 1.50
     const val MIN_HIT_PROBABILITY = 0.65
     const val MAX_REASONABLE_MARKET_PROB = 0.90
@@ -32,7 +33,7 @@ object StatisticalPredictionEngine {
             return emptyList()
         }
 
-        val elapsedMin = match.minute.coerceIn(1, 120).toDouble()
+        val elapsedMin = match.minute.coerceIn(5, 120).toDouble()
         val dt = window.minutes.toDouble()
         val matchTitle = "${match.homeShortName} vs ${match.awayShortName}"
         val compName = match.competition.name
@@ -52,56 +53,32 @@ object StatisticalPredictionEngine {
         val awayCorners = match.statsAway.cornersTotal
         val homeFouls = match.statsHome.fouls
         val awayFouls = match.statsAway.fouls
-        val homeYellows = match.statsHome.yellowCards ?: 0
-        val awayYellows = match.statsAway.yellowCards ?: 0
         val homeReds = match.statsHome.redCards ?: 0
         val awayReds = match.statsAway.redCards ?: 0
         val homeDangerous = match.statsHome.dangerousAttacks
         val awayDangerous = match.statsAway.dangerousAttacks
 
-        // Estado del partido (urgencia en marcadores cerrados)
         val lateGameMultiplier = when {
-            elapsedMin >= 75.0 && goalDiff <= 1 -> 1.28
-            elapsedMin >= 60.0 && goalDiff == 0 -> 1.16
+            elapsedMin >= 72.0 && goalDiff <= 1 -> 1.24
+            elapsedMin >= 58.0 -> 1.10
             else -> 1.0
         }
-        val redCardTempoFactor = if (homeReds + awayReds > 0) 1.18 else 1.0
 
-        // Ventanas recientes (si hay historial temporal en Room)
-        val delta5 = computeDelta(recentSnapshots, windowMinutes = 5)
         val delta10 = computeDelta(recentSnapshots, windowMinutes = 10)
         val delta15 = computeDelta(recentSnapshots, windowMinutes = 15)
-
         val predictions = mutableListOf<RadarPrediction>()
 
-        // 1. MODELO DE CÓRNERS (Poisson Dinámico + Presión por Bandas/Remates)
+        // 1. PRÓXIMO CÓRNER (solo si hay datos reales en vivo)
         if (homeCorners != null && awayCorners != null) {
-            val totalCorners = (homeCorners + awayCorners).toDouble()
-            val obsRate = totalCorners / elapsedMin
-            val priorRate = 10.2 / 90.0 // Media base competiciones de primer nivel
-            val weightObs = (elapsedMin / (elapsedMin + 25.0))
-            val recentCornerBoost = if (delta15 != null && (delta15.homeCorners + delta15.awayCorners) >= 3) 1.24 else 1.0
-            val lambdaCorner = ((weightObs * obsRate) + ((1.0 - weightObs) * priorRate)) * lateGameMultiplier * recentCornerBoost
+            val obsRate = (homeCorners + awayCorners).toDouble() / elapsedMin
+            val recentCornerBoost = if (delta15 != null && (delta15.homeCorners + delta15.awayCorners) >= 3) 1.25 else 1.0
+            val lambdaCorner = max(0.02, obsRate * lateGameMultiplier * recentCornerBoost)
 
-            val probCorner = poissonAtLeastOne(lambdaCorner, dt).coerceIn(0.04, 0.94)
+            val probCorner = poissonAtLeastOne(lambdaCorner, dt).coerceIn(0.05, 0.94)
             val homeShare = shareFromStats(
-                homeVal = homeCorners + (homeShots ?: 0) * 0.4 + homePoss * 0.08,
-                awayVal = awayCorners + (awayShots ?: 0) * 0.4 + awayPoss * 0.08
+                homeVal = homeCorners + (homeShots ?: 0) * 0.35 + homePoss * 0.06,
+                awayVal = awayCorners + (awayShots ?: 0) * 0.35 + awayPoss * 0.06
             )
-            val favored = favoredSideFromShare(homeShare)
-            val conf = confidenceFromSample(elapsedMin, hasRichStats = delta10 != null, signalStrength = lambdaCorner * dt)
-
-            val drivers = buildList {
-                add("$homeCorners - $awayCorners córners acumulados al minuto ${match.minute}'")
-                if (delta15 != null) {
-                    add("${delta15.homeCorners + delta15.awayCorners} córners registrados en los últimos 15 min")
-                }
-                if (homeShots != null && awayShots != null) {
-                    add("${homeShots + awayShots} remates totales generando rechaces")
-                }
-                add("Posesión: $homePoss% Local / $awayPoss% Visitante")
-            }
-
             predictions += RadarPrediction(
                 matchId = match.id,
                 matchTitle = matchTitle,
@@ -109,28 +86,26 @@ object StatisticalPredictionEngine {
                 minute = match.minute,
                 eventType = RadarEventType.NEXT_CORNER,
                 probability = probCorner,
-                favoredSide = favored,
+                favoredSide = favoredSideFromShare(homeShare),
                 window = window,
-                confidence = conf,
-                recentTrend = delta10?.let { "+${it.homeCorners + it.awayCorners} córners en 10 min" } ?: "Tasa acumulada ${formatRate(obsRate * 90)}/90'",
-                justifications = drivers,
-                methodology = "Poisson dinámico (λ=${formatRate(lambdaCorner)}/min) + Riesgos en competencia"
+                confidence = confidenceFromSample(elapsedMin, hasRichStats = true, signalStrength = lambdaCorner * dt),
+                recentTrend = delta10?.let { "+${it.homeCorners + it.awayCorners} córners en 10 min" }
+                    ?: "Ritmo real: ${formatRate(lambdaCorner * 90)} córners/90'",
+                justifications = buildList {
+                    add("Córners acumulados reales: $homeCorners Local / $awayCorners Visitante")
+                    add("Tasa proyectada λ=${formatRate(lambdaCorner * 90)} córners/90 min")
+                    add("Posesión territorial: $homePoss% vs $awayPoss%")
+                },
+                methodology = "Poisson no homogéneo de córners (λ=${formatRate(lambdaCorner)}/min)"
             )
         }
 
-        // 2. MODELO DE REMATES Y REMATES A PUERTA
+        // 2. PRÓXIMO REMATE Y REMATE A PUERTA
         if (homeShots != null && awayShots != null) {
-            val totalShots = (homeShots + awayShots).toDouble()
-            val obsShotRate = totalShots / elapsedMin
-            val priorShotRate = 24.5 / 90.0
-            val w = elapsedMin / (elapsedMin + 20.0)
-            val lambdaShot = ((w * obsShotRate) + ((1.0 - w) * priorShotRate)) * lateGameMultiplier * redCardTempoFactor
-            val probShot = poissonAtLeastOne(lambdaShot, dt).coerceIn(0.08, 0.96)
+            val shotRate = max(0.04, ((homeShots + awayShots).toDouble() / elapsedMin) * lateGameMultiplier)
+            val probShot = poissonAtLeastOne(shotRate, dt).coerceIn(0.12, 0.96)
+            val homeShotShare = shareFromStats(homeShots.toDouble(), awayShots.toDouble())
 
-            val homeShotShare = shareFromStats(
-                homeVal = homeShots.toDouble() + (homePoss * 0.12),
-                awayVal = awayShots.toDouble() + (awayPoss * 0.12)
-            )
             predictions += RadarPrediction(
                 matchId = match.id,
                 matchTitle = matchTitle,
@@ -140,24 +115,20 @@ object StatisticalPredictionEngine {
                 probability = probShot,
                 favoredSide = favoredSideFromShare(homeShotShare),
                 window = window,
-                confidence = confidenceFromSample(elapsedMin, delta5 != null, lambdaShot * dt),
-                recentTrend = delta10?.let { "+${it.homeShots + it.awayShots} remates en 10 min" } ?: "Ritmo ${formatRate(obsShotRate * 90)} remates/90'",
+                confidence = confidenceFromSample(elapsedMin, hasRichStats = true, signalStrength = shotRate * dt),
+                recentTrend = delta10?.let { "+${it.homeShots + it.awayShots} remates en 10 min" }
+                    ?: "Frecuencia actual: ${formatRate(shotRate * 90)} remates/90'",
                 justifications = buildList {
-                    add("Remates totales: $homeShots Local vs $awayShots Visitante")
-                    if (homeSot != null && awaySot != null) {
-                        add("Precisión a puerta: $homeSot Local / $awaySot Visitante")
-                    }
-                    add("Multiplicador de marcador (dif=$goalDiff): x${formatRate(lateGameMultiplier)}")
+                    add("Remates totales reales: $homeShots Local vs $awayShots Visitante")
+                    add("Dominio ofensivo: ${(homeShotShare * 100).roundToInt()}% Local")
+                    add("Intensidad proyectada: ${formatRate(shotRate * dt)} remates esperados en ${window.minutes} min")
                 },
-                methodology = "Poisson dinámico de remates (λ=${formatRate(lambdaShot)}/min)"
+                methodology = "Poisson dinámico de remates (λ=${formatRate(shotRate)}/min)"
             )
 
             if (homeSot != null && awaySot != null) {
-                val totalSot = (homeSot + awaySot).toDouble()
-                val obsSotRate = totalSot / elapsedMin
-                val priorSotRate = 8.4 / 90.0
-                val lambdaSot = ((w * obsSotRate) + ((1.0 - w) * priorSotRate)) * lateGameMultiplier
-                val probSot = poissonAtLeastOne(lambdaSot, dt).coerceIn(0.04, 0.90)
+                val lambdaSot = max(0.02, ((homeSot + awaySot).toDouble() / elapsedMin) * lateGameMultiplier)
+                val probSot = poissonAtLeastOne(lambdaSot, dt).coerceIn(0.05, 0.88)
                 val sotShare = shareFromStats(homeSot + 0.5, awaySot + 0.5)
                 predictions += RadarPrediction(
                     matchId = match.id,
@@ -168,10 +139,10 @@ object StatisticalPredictionEngine {
                     probability = probSot,
                     favoredSide = favoredSideFromShare(sotShare),
                     window = window,
-                    confidence = confidenceFromSample(elapsedMin, delta10 != null, lambdaSot * dt),
-                    recentTrend = "Conversión a puerta: ${((totalSot / totalShots.coerceAtLeast(1.0)) * 100).roundToInt()}%",
+                    confidence = confidenceFromSample(elapsedMin, hasRichStats = true, signalStrength = lambdaSot * dt),
+                    recentTrend = "Precisión: $homeSot/$homeShots Local • $awaySot/$awayShots Visit.",
                     justifications = listOf(
-                        "$homeSot remates a puerta Local vs $awaySot Visitante",
+                        "Remates a puerta reales: $homeSot vs $awaySot",
                         "Tasa proyectada a puerta: ${formatRate(lambdaSot * 90)} por 90 min"
                     ),
                     methodology = "Poisson de remates a puerta (λ=${formatRate(lambdaSot)}/min)"
@@ -179,85 +150,82 @@ object StatisticalPredictionEngine {
             }
         }
 
-        // 3. MODELO DE GOLES (Próximo Gol, Gol Local, Gol Visitante)
-        val totalGoals = (homeGoals + awayGoals).toDouble()
+        // 3. PRÓXIMO GOL (solo si hay señal ofensiva real: xG o remates a puerta/totales)
         val homeXg = match.statsHome.expectedGoals
         val awayXg = match.statsAway.expectedGoals
-        val homeAttackSignal = homeXg ?: ((homeSot ?: 1) * 0.28 + (homeShots ?: 3) * 0.06)
-        val awayAttackSignal = awayXg ?: ((awaySot ?: 1) * 0.28 + (awayShots ?: 3) * 0.06)
+        if (homeXg != null || homeSot != null || homeShots != null) {
+            val homeAttackSignal = homeXg
+                ?: ((homeSot ?: 0) * 0.29 + ((homeShots ?: 0) - (homeSot ?: 0)).coerceAtLeast(0) * 0.055)
+            val awayAttackSignal = awayXg
+                ?: ((awaySot ?: 0) * 0.29 + ((awayShots ?: 0) - (awaySot ?: 0)).coerceAtLeast(0) * 0.055)
 
-        val baseGoalRate = 2.68 / 90.0
-        val observedSignalRate = (homeAttackSignal + awayAttackSignal) / elapsedMin.coerceAtLeast(10.0)
-        val wGoal = elapsedMin / (elapsedMin + 30.0)
-        val redGoalMod = when {
-            homeReds > awayReds -> 1.18
-            awayReds > homeReds -> 1.18
-            else -> 1.0
-        }
-        val lambdaGoalTotal = ((wGoal * observedSignalRate) + ((1.0 - wGoal) * baseGoalRate)) * lateGameMultiplier * redGoalMod
-        val probNextGoal = poissonAtLeastOne(lambdaGoalTotal, dt).coerceIn(0.03, 0.82)
+            val obsGoalSignal = max(0.008, (homeAttackSignal + awayAttackSignal) / max(10.0, elapsedMin))
+            val redGoalMod = if (homeReds != awayReds) 1.18 else 1.0
+            val lambdaGoalTotal = obsGoalSignal * lateGameMultiplier * redGoalMod
+            val probNextGoal = poissonAtLeastOne(lambdaGoalTotal, dt).coerceIn(0.03, 0.82)
 
-        val homeGoalShare = shareFromStats(
-            homeVal = homeAttackSignal * (1.0 + awayReds * 0.22),
-            awayVal = awayAttackSignal * (1.0 + homeReds * 0.22)
-        )
-        val lambdaHomeGoal = lambdaGoalTotal * homeGoalShare
-        val lambdaAwayGoal = lambdaGoalTotal * (1.0 - homeGoalShare)
+            val homeGoalShare = shareFromStats(
+                homeVal = max(0.05, homeAttackSignal) * (1.0 + awayReds * 0.24),
+                awayVal = max(0.05, awayAttackSignal) * (1.0 + homeReds * 0.24)
+            )
+            val lambdaHomeGoal = lambdaGoalTotal * homeGoalShare
+            val lambdaAwayGoal = lambdaGoalTotal * (1.0 - homeGoalShare)
 
-        val goalJustifications = buildList {
-            if (homeXg != null && awayXg != null) {
-                add("xG en vivo: ${formatRate(homeXg)} Local vs ${formatRate(awayXg)} Visitante")
-            } else {
-                add("Señal ofensiva (sin xG provisto): ${homeSot ?: 0} vs ${awaySot ?: 0} remates a puerta")
+            val goalJustifications = buildList {
+                if (homeXg != null && awayXg != null) {
+                    add("xG en vivo: ${formatRate(homeXg)} Local vs ${formatRate(awayXg)} Visitante")
+                } else {
+                    add("Señal ofensiva real: ${homeSot ?: 0} vs ${awaySot ?: 0} remates a puerta (${homeShots ?: 0}-${awayShots ?: 0} totales)")
+                }
+                add("Marcador actual $homeGoals - $awayGoals al minuto ${match.minute}'")
+                if (homeReds + awayReds > 0) add("Expulsiones activas: $homeReds Local / $awayReds Visitante")
             }
-            add("Marcador actual $homeGoals - $awayGoals al minuto ${match.minute}'")
-            if (homeReds + awayReds > 0) add("Expulsiones activas: $homeReds Local / $awayReds Visitante")
+
+            predictions += RadarPrediction(
+                matchId = match.id,
+                matchTitle = matchTitle,
+                competitionName = compName,
+                minute = match.minute,
+                eventType = RadarEventType.NEXT_GOAL,
+                probability = probNextGoal,
+                favoredSide = favoredSideFromShare(homeGoalShare),
+                window = window,
+                confidence = confidenceFromSample(elapsedMin, homeXg != null || homeSot != null, lambdaGoalTotal * dt),
+                recentTrend = "Intensidad ofensiva real: ${formatRate(lambdaGoalTotal * 90)} goles/90'",
+                justifications = goalJustifications,
+                methodology = "Poisson dinámico por xG/remates a puerta reales y estado de marcador"
+            )
+
+            predictions += RadarPrediction(
+                matchId = match.id,
+                matchTitle = matchTitle,
+                competitionName = compName,
+                minute = match.minute,
+                eventType = RadarEventType.HOME_GOAL,
+                probability = poissonAtLeastOne(lambdaHomeGoal, dt).coerceIn(0.02, 0.72),
+                favoredSide = TeamSide.HOME,
+                window = window,
+                confidence = confidenceFromSample(elapsedMin, homeSot != null, lambdaHomeGoal * dt),
+                recentTrend = "Cuota ofensiva Local: ${(homeGoalShare * 100).roundToInt()}%",
+                justifications = goalJustifications,
+                methodology = "Poisson específico equipo local (λ_H=${formatRate(lambdaHomeGoal)}/min)"
+            )
+
+            predictions += RadarPrediction(
+                matchId = match.id,
+                matchTitle = matchTitle,
+                competitionName = compName,
+                minute = match.minute,
+                eventType = RadarEventType.AWAY_GOAL,
+                probability = poissonAtLeastOne(lambdaAwayGoal, dt).coerceIn(0.02, 0.72),
+                favoredSide = TeamSide.AWAY,
+                window = window,
+                confidence = confidenceFromSample(elapsedMin, awaySot != null, lambdaAwayGoal * dt),
+                recentTrend = "Cuota ofensiva Visitante: ${((1.0 - homeGoalShare) * 100).roundToInt()}%",
+                justifications = goalJustifications,
+                methodology = "Poisson específico equipo visitante (λ_A=${formatRate(lambdaAwayGoal)}/min)"
+            )
         }
-
-        predictions += RadarPrediction(
-            matchId = match.id,
-            matchTitle = matchTitle,
-            competitionName = compName,
-            minute = match.minute,
-            eventType = RadarEventType.NEXT_GOAL,
-            probability = probNextGoal,
-            favoredSide = favoredSideFromShare(homeGoalShare),
-            window = window,
-            confidence = confidenceFromSample(elapsedMin, homeXg != null || homeSot != null, lambdaGoalTotal * dt),
-            recentTrend = "Intensidad ofensiva conjunta: ${formatRate(lambdaGoalTotal * 90)} goles/90'",
-            justifications = goalJustifications,
-            methodology = "Poisson dinámico ponderado por xG/remates a puerta y estado de marcador"
-        )
-
-        predictions += RadarPrediction(
-            matchId = match.id,
-            matchTitle = matchTitle,
-            competitionName = compName,
-            minute = match.minute,
-            eventType = RadarEventType.HOME_GOAL,
-            probability = poissonAtLeastOne(lambdaHomeGoal, dt).coerceIn(0.02, 0.72),
-            favoredSide = TeamSide.HOME,
-            window = window,
-            confidence = confidenceFromSample(elapsedMin, homeSot != null, lambdaHomeGoal * dt),
-            recentTrend = "Cuota ofensiva Local: ${(homeGoalShare * 100).roundToInt()}%",
-            justifications = goalJustifications,
-            methodology = "Poisson específico equipo local (λ_H=${formatRate(lambdaHomeGoal)}/min)"
-        )
-
-        predictions += RadarPrediction(
-            matchId = match.id,
-            matchTitle = matchTitle,
-            competitionName = compName,
-            minute = match.minute,
-            eventType = RadarEventType.AWAY_GOAL,
-            probability = poissonAtLeastOne(lambdaAwayGoal, dt).coerceIn(0.02, 0.72),
-            favoredSide = TeamSide.AWAY,
-            window = window,
-            confidence = confidenceFromSample(elapsedMin, awaySot != null, lambdaAwayGoal * dt),
-            recentTrend = "Cuota ofensiva Visitante: ${((1.0 - homeGoalShare) * 100).roundToInt()}%",
-            justifications = goalJustifications,
-            methodology = "Poisson específico equipo visitante (λ_A=${formatRate(lambdaAwayGoal)}/min)"
-        )
 
         // 4. MODELO INDEPENDIENTE DE DISCIPLINA (Próxima Tarjeta y Próxima Falta)
         val cardForecast = NextCardPredictionEngine.analyzeNextCard(
@@ -277,19 +245,17 @@ object StatisticalPredictionEngine {
                 window = window,
                 confidence = cardForecast.confidence,
                 recentTrend = cardForecast.recentTrendLabel,
-                justifications = buildList {
-                    cardForecast.indicators.take(4).forEach { ind ->
-                        add("${ind.label}: ${ind.value}")
-                    }
-                },
+                justifications = cardForecast.indicators.take(4).map { "${it.label}: ${it.value}" },
                 methodology = cardForecast.methodology
             )
         }
 
         if (homeFouls != null && awayFouls != null) {
             val foulRate = (homeFouls + awayFouls).toDouble() / elapsedMin
-            val probFoul = poissonAtLeastOne(foulRate * (if (goalDiff <= 1 && elapsedMin > 65) 1.15 else 1.0), dt)
-                .coerceIn(0.15, 0.96)
+            val probFoul = poissonAtLeastOne(
+                foulRate * (if (goalDiff <= 1 && elapsedMin > 65) 1.15 else 1.0),
+                dt
+            ).coerceIn(0.15, 0.96)
             predictions += RadarPrediction(
                 matchId = match.id,
                 matchTitle = matchTitle,
@@ -309,11 +275,9 @@ object StatisticalPredictionEngine {
             )
         }
 
-        // 5. ATAQUE PELIGROSO (cuando haya datos directos o aproximación verificable por remates/posesión)
-        val dangerHome = homeDangerous?.toDouble()
-        val dangerAway = awayDangerous?.toDouble()
-        if (dangerHome != null && dangerAway != null) {
-            val dangerRate = ((dangerHome + dangerAway) / elapsedMin) * lateGameMultiplier
+        // 5. ATAQUE PELIGROSO
+        if (homeDangerous != null && awayDangerous != null) {
+            val dangerRate = ((homeDangerous + awayDangerous).toDouble() / elapsedMin) * lateGameMultiplier
             val probDanger = poissonAtLeastOne(dangerRate, dt).coerceIn(0.15, 0.96)
             predictions += RadarPrediction(
                 matchId = match.id,
@@ -322,19 +286,19 @@ object StatisticalPredictionEngine {
                 minute = match.minute,
                 eventType = RadarEventType.DANGEROUS_ATTACK,
                 probability = probDanger,
-                favoredSide = favoredSideFromShare(shareFromStats(dangerHome, dangerAway)),
+                favoredSide = favoredSideFromShare(shareFromStats(homeDangerous.toDouble(), awayDangerous.toDouble())),
                 window = window,
                 confidence = ConfidenceLevel.ALTA,
-                recentTrend = "${dangerHome.toInt()} Local vs ${dangerAway.toInt()} Visitante ataques peligrosos",
+                recentTrend = "$homeDangerous Local vs $awayDangerous Visitante ataques peligrosos",
                 justifications = listOf(
-                    "Ataques peligrosos medidos: ${dangerHome.toInt()} - ${dangerAway.toInt()}",
+                    "Ataques peligrosos medidos: $homeDangerous - $awayDangerous",
                     "Posesión territorial: $homePoss% - $awayPoss%"
                 ),
                 methodology = "Poisson de presión territorial directa"
             )
         }
 
-        // 6. NINGÚN ACONTECIMIENTO RELEVANTE (probabilidad complementaria conjunta de calma)
+        // 6. COMPLEMENTO DE CALMA
         val maxRelevantProb = predictions.maxOfOrNull { it.probability } ?: 0.25
         val quietProb = (1.0 - maxRelevantProb).coerceIn(0.04, 0.88)
         predictions += RadarPrediction(
@@ -361,7 +325,8 @@ object StatisticalPredictionEngine {
     }
 
     /**
-     * Analizador modular de mercados por categoría (Córners, Remates, Goles, Tarjetas, Otros).
+     * Analiza cada partido desde cero evaluando todos los mercados disponibles con modelos independientes.
+     * Nunca sustituye la falta de datos individuales con promedios genéricos por defecto.
      */
     fun analyzeMarkets(
         match: MatchSnapshot,
@@ -373,467 +338,1461 @@ object StatisticalPredictionEngine {
         val isLive = match.status == MatchStatus.LIVE || match.status == MatchStatus.HALFTIME
         val elapsed = if (isLive) match.minute.coerceIn(1, 120).toDouble() else 0.0
         val remaining = (90.0 - elapsed).coerceAtLeast(2.0)
+        val firstHalfRemaining = if (isLive) (45.0 - elapsed).coerceAtLeast(0.0) else 45.0
+
+        val hg = match.homeScore ?: 0
+        val ag = match.awayScore ?: 0
+        val hShots = match.statsHome.shotsTotal
+        val aShots = match.statsAway.shotsTotal
+        val hSot = match.statsHome.shotsOnTarget
+        val aSot = match.statsAway.shotsOnTarget
+        val hCor = match.statsHome.cornersTotal
+        val aCor = match.statsAway.cornersTotal
+        val hPoss = match.statsHome.possessionPct
+        val aPoss = match.statsAway.possessionPct
+        val hReds = match.statsHome.redCards ?: 0
+        val aReds = match.statsAway.redCards ?: 0
+        val hXg = match.statsHome.expectedGoals
+        val aXg = match.statsAway.expectedGoals
 
         val markets = mutableListOf<MarketAnalysis>()
 
-        // --- MERCADOS DE CÓRNERS ---
-        val homeCornersNow = match.statsHome.cornersTotal
-        val awayCornersNow = match.statsAway.cornersTotal
-        val histCornersHome = homeHistory?.avgCorners ?: 5.2
-        val histCornersAway = awayHistory?.avgCorners ?: 4.6
-        val priorTotalCorners = histCornersHome + histCornersAway
+        // =====================================================================
+        // 1. GOLES & RESULTADO (Poisson + Dixon-Coles bivariado)
+        // =====================================================================
+        val preMatchHomeGoals = buildGoalTeamExpectation(
+            teamHist = homeHistory,
+            oppHist = awayHistory,
+            isHomeTeam = true,
+            recordSelf = match.homeRecord,
+            recordOpp = match.awayRecord
+        )
+        val preMatchAwayGoals = buildGoalTeamExpectation(
+            teamHist = awayHistory,
+            oppHist = homeHistory,
+            isHomeTeam = false,
+            recordSelf = match.awayRecord,
+            recordOpp = match.homeRecord
+        )
+        val hasLiveGoalSignal = isLive && elapsed >= 6.0 &&
+            (hXg != null || aXg != null || (hSot != null && aSot != null) || (hShots != null && aShots != null))
+        val hasGoalEvidence = (preMatchHomeGoals != null && preMatchAwayGoals != null) || hasLiveGoalSignal
 
-        val expectedRemainingCorners = if (isLive && homeCornersNow != null && awayCornersNow != null && elapsed >= 5.0) {
-            val obsRate = (homeCornersNow + awayCornersNow) / elapsed
-            val blendedRate = 0.65 * obsRate + 0.35 * (priorTotalCorners / 90.0)
-            blendedRate * remaining
-        } else {
-            priorTotalCorners * (remaining / 90.0)
-        }
-        val currentCornersTotal = (homeCornersNow ?: 0) + (awayCornersNow ?: 0)
-        val projectedTotalCorners = currentCornersTotal + expectedRemainingCorners
-        val cornersNote = if (homeCornersNow == null && !isLive) {
-            "Basado en promedios previos; sin datos en vivo aún."
-        } else if (homeCornersNow == null) {
-            "Estadística de córners en vivo no provista por la fuente."
-        } else null
+        if (hasGoalEvidence) {
+            val koFactor = if (match.isKnockout && hg == ag && elapsed < 70.0) 0.93 else 1.0
 
-        listOf(8.5, 9.5, 10.5, 11.5).forEach { line ->
-            val needed = (ceil(line).toInt() - currentCornersTotal).coerceAtLeast(0)
-            if (needed > 0) {
-                val probOver = poissonAtLeastK(expectedRemainingCorners, needed).coerceIn(0.03, 0.94)
-                markets += MarketAnalysis(
-                    matchId = match.id,
-                    matchTitle = matchTitle,
-                    competitionName = compName,
-                    category = MarketCategory.CORNERS,
-                    marketName = "Total de córners",
-                    selection = "Más de $line",
-                    modelProbability = probOver,
-                    fairOdds = 1.0 / probOver,
-                    realDecimalOdds = if (line == 9.5) match.odds?.cornersOver95 else null,
-                    confidence = if (homeCornersNow != null && elapsed >= 20) ConfidenceLevel.ALTA else ConfidenceLevel.MEDIA,
-                    methodology = "Poisson compuesto de córners (proyección=${formatRate(projectedTotalCorners)})",
-                    statisticalDrivers = listOf(
-                        "Córners actuales: $currentCornersTotal",
-                        "Proyección final del modelo: ${formatRate(projectedTotalCorners)}"
-                    ),
-                    dataSufficiencyNote = cornersNote
-                )
-                if (line >= 10.5) {
-                    val probUnder = (1.0 - probOver).coerceIn(0.05, 0.94)
-                    markets += MarketAnalysis(
-                        matchId = match.id,
-                        matchTitle = matchTitle,
-                        competitionName = compName,
-                        category = MarketCategory.CORNERS,
-                        marketName = "Total de córners",
-                        selection = "Menos de $line",
-                        modelProbability = probUnder,
-                        fairOdds = 1.0 / probUnder,
-                        confidence = if (homeCornersNow != null && elapsed >= 20) ConfidenceLevel.ALTA else ConfidenceLevel.MEDIA,
-                        methodology = "Poisson compuesto de córners (proyección=${formatRate(projectedTotalCorners)})",
-                        statisticalDrivers = listOf(
-                            "Córners actuales: $currentCornersTotal",
-                            "Proyección final del modelo: ${formatRate(projectedTotalCorners)}"
+            var liveRateH: Double? = null
+            var liveRateA: Double? = null
+            if (hasLiveGoalSignal) {
+                val sigH = hXg ?: ((hSot ?: 0) * 0.29 + max(0, (hShots ?: 0) - (hSot ?: 0)) * 0.055)
+                val sigA = aXg ?: ((aSot ?: 0) * 0.29 + max(0, (aShots ?: 0) - (aSot ?: 0)) * 0.055)
+                val scoreWeightH = hg * 0.22
+                val scoreWeightA = ag * 0.22
+                var rH = max(0.15, ((sigH + scoreWeightH) / max(8.0, elapsed)) * 90.0)
+                var rA = max(0.15, ((sigA + scoreWeightA) / max(8.0, elapsed)) * 90.0)
+                if (aReds > hReds) {
+                    rH *= 1.22
+                    rA *= 0.82
+                } else if (hReds > aReds) {
+                    rA *= 1.22
+                    rH *= 0.82
+                }
+                if (elapsed >= 58.0 && hg < ag && (ag - hg) == 1) rH *= 1.15
+                if (elapsed >= 58.0 && ag < hg && (hg - ag) == 1) rA *= 1.15
+                liveRateH = rH
+                liveRateA = rA
+            }
+
+            val wLive = if (isLive) elapsed / (elapsed + 32.0) else 0.0
+            val rate90H = when {
+                preMatchHomeGoals != null && liveRateH != null -> (1.0 - wLive) * preMatchHomeGoals + wLive * liveRateH
+                liveRateH != null -> liveRateH
+                else -> preMatchHomeGoals ?: 0.0
+            }
+            val rate90A = when {
+                preMatchAwayGoals != null && liveRateA != null -> (1.0 - wLive) * preMatchAwayGoals + wLive * liveRateA
+                liveRateA != null -> liveRateA
+                else -> preMatchAwayGoals ?: 0.0
+            }
+
+            val expRemH = (rate90H * (remaining / 90.0) * koFactor).coerceIn(0.04, 4.5)
+            val expRemA = (rate90A * (remaining / 90.0) * koFactor).coerceIn(0.04, 4.5)
+            val expRemTotal = expRemH + expRemA
+            val curGoals = hg + ag
+            val projTotalGoals = curGoals + expRemTotal
+            val projHomeGoals = hg + expRemH
+            val projAwayGoals = ag + expRemA
+
+            val goalConf = when {
+                (isLive && elapsed >= 18.0 && (hXg != null || hSot != null)) ||
+                    (homeHistory != null && awayHistory != null && homeHistory.sampleSize >= 5 && awayHistory.sampleSize >= 5) -> ConfidenceLevel.ALTA
+                (isLive && elapsed >= 10.0 && hasLiveGoalSignal) || (match.homeRecord != null && match.awayRecord != null) -> ConfidenceLevel.MEDIA
+                else -> ConfidenceLevel.BAJA
+            }
+
+            val goalDrivers = buildList {
+                if (homeHistory != null && awayHistory != null) {
+                    add(
+                        "Histórico individual (${homeHistory.sampleSize}P/${awayHistory.sampleSize}P): " +
+                            "${match.homeShortName} ${formatRate(homeHistory.avgGoalsFor)} GF / ${formatRate(homeHistory.avgGoalsAgainst)} GC • " +
+                            "${match.awayShortName} ${formatRate(awayHistory.avgGoalsFor)} GF / ${formatRate(awayHistory.avgGoalsAgainst)} GC"
+                    )
+                    if (homeHistory.last5AvgGoalsFor != null && awayHistory.last5AvgGoalsFor != null) {
+                        add(
+                            "Forma reciente (5P): ${formatRate(homeHistory.last5AvgGoalsFor)} vs ${formatRate(awayHistory.last5AvgGoalsFor)} goles/p"
+                        )
+                    }
+                }
+                if (!match.homeFormSummary.isNullOrBlank() && !match.awayFormSummary.isNullOrBlank()) {
+                    add("Balance liga: ${match.homeShortName} (${match.homeFormSummary}) vs ${match.awayShortName} (${match.awayFormSummary})")
+                }
+                if (isLive) {
+                    add(
+                        if (hXg != null && aXg != null) {
+                            "Marcador $hg-$ag (${elapsed.toInt()}') • xG real ${formatRate(hXg)} vs ${formatRate(aXg)}"
+                        } else {
+                            "Marcador $hg-$ag (${elapsed.toInt()}') • Remates a puerta ${hSot ?: "-"} vs ${aSot ?: "-"}"
+                        }
+                    )
+                }
+                add("Proyección total del encuentro: ${formatRate(projTotalGoals)} goles (${formatRate(projHomeGoals)} - ${formatRate(projAwayGoals)})")
+            }
+
+            val goalRisks = buildList {
+                if (match.isKnockout && hg == ag) add("Contexto eliminatorio empatado puede moderar riesgos ofensivos")
+                if (!match.absencesNote.isNullOrBlank()) add("Bajas reportadas: ${match.absencesNote}")
+                if (!isLive && homeHistory == null) add("Sin historial de 10P; estimación basada en récord de tabla")
+                if (isEmpty()) add("Varianza natural de eficacia en definición frente a portería")
+            }
+
+            // Goles totales: 0.5, 1.5, 2.5, 3.5, 4.5
+            listOf(0.5, 1.5, 2.5, 3.5, 4.5).forEach { line ->
+                val needed = (ceil(line).toInt() - curGoals).coerceAtLeast(0)
+                if (needed == 0) return@forEach
+                val pOver = poissonAtLeastK(expRemTotal, needed).coerceIn(0.03, 0.94)
+                val pUnder = (1.0 - pOver).coerceIn(0.03, 0.94)
+                val realOverOdds = when (line) {
+                    1.5 -> match.odds?.over15
+                    2.5 -> match.odds?.over25
+                    3.5 -> match.odds?.over35
+                    else -> null
+                }
+                val realUnderOdds = when (line) {
+                    1.5 -> match.odds?.under15
+                    2.5 -> match.odds?.under25
+                    3.5 -> match.odds?.under35
+                    else -> null
+                }
+
+                if (projTotalGoals >= line - 0.15 || (realOverOdds != null && pOver > MIN_HIT_PROBABILITY)) {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.GOALS,
+                            marketName = "Más/Menos goles",
+                            selection = "Más de $line",
+                            modelProbability = pOver,
+                            fairOdds = 1.0 / pOver,
+                            realDecimalOdds = realOverOdds,
+                            confidence = goalConf,
+                            methodology = "Poisson ajustado por fuerza ofensiva/defensiva individual y xG/SOT",
+                            statisticalDrivers = goalDrivers,
+                            mainRisks = goalRisks,
+                            correlationGroup = "GOALS_TOTAL",
+                            hasIndividualEvidence = true
                         ),
-                        dataSufficiencyNote = cornersNote
+                        projectedValue = projTotalGoals,
+                        lineValue = line,
+                        direction = Direction.OVER
+                    )
+                }
+
+                if (line >= 1.5 && (projTotalGoals <= line + 0.15 || (realUnderOdds != null && pUnder > MIN_HIT_PROBABILITY))) {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.GOALS,
+                            marketName = "Más/Menos goles",
+                            selection = "Menos de $line",
+                            modelProbability = pUnder,
+                            fairOdds = 1.0 / pUnder,
+                            realDecimalOdds = realUnderOdds,
+                            confidence = goalConf,
+                            methodology = "Poisson ajustado por solidez defensiva y ritmo real",
+                            statisticalDrivers = goalDrivers,
+                            mainRisks = goalRisks,
+                            correlationGroup = "GOALS_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projTotalGoals,
+                        lineValue = line,
+                        direction = Direction.UNDER
                     )
                 }
             }
-        }
 
-        // Córners por equipo y por tiempo
-        val cornersConfidence = if (homeCornersNow != null && awayCornersNow != null && elapsed >= 20) {
-            ConfidenceLevel.ALTA
-        } else {
-            ConfidenceLevel.MEDIA
-        }
-        val homeProjCorners = (homeCornersNow ?: 0) + expectedRemainingCorners * 0.54
-        val awayProjCorners = (awayCornersNow ?: 0) + expectedRemainingCorners * 0.46
-        markets += MarketAnalysis(
-            matchId = match.id,
-            matchTitle = matchTitle,
-            competitionName = compName,
-            category = MarketCategory.CORNERS,
-            marketName = "Córners por equipo (${match.homeShortName})",
-            selection = "Más de 4.5",
-            modelProbability = poissonAtLeastK((homeProjCorners - (homeCornersNow ?: 0)).coerceAtLeast(0.1), (5 - (homeCornersNow ?: 0)).coerceAtLeast(0)),
-            fairOdds = 1.0 / poissonAtLeastK((homeProjCorners - (homeCornersNow ?: 0)).coerceAtLeast(0.1), (5 - (homeCornersNow ?: 0)).coerceAtLeast(0)).coerceAtLeast(0.05),
-            confidence = cornersConfidence,
-            methodology = "Poisson específico equipo local",
-            statisticalDrivers = listOf("Córners Local actual: ${homeCornersNow ?: 0}", "Proyección: ${formatRate(homeProjCorners)}"),
-            dataSufficiencyNote = cornersNote
-        )
-
-        if (elapsed <= 45.0) {
-            val rem1H = (45.0 - elapsed).coerceAtLeast(1.0)
-            val cur1H = (match.statsHome.cornersFirstHalf ?: homeCornersNow ?: 0) + (match.statsAway.cornersFirstHalf ?: awayCornersNow ?: 0)
-            val expRem1H = (priorTotalCorners * 0.46 / 45.0) * rem1H
-            val p1H = poissonAtLeastK(expRem1H, (5 - cur1H).coerceAtLeast(0)).coerceIn(0.04, 0.96)
-            val conf1H = if ((match.statsHome.cornersFirstHalf != null && match.statsAway.cornersFirstHalf != null && elapsed >= 15) ||
-                (homeCornersNow != null && awayCornersNow != null && elapsed >= 20)
-            ) ConfidenceLevel.ALTA else ConfidenceLevel.MEDIA
-            markets += MarketAnalysis(
-                matchId = match.id,
-                matchTitle = matchTitle,
-                competitionName = compName,
-                category = MarketCategory.CORNERS,
-                marketName = "Córners 1er tiempo",
-                selection = "Más de 4.5 (1T)",
-                modelProbability = p1H,
-                fairOdds = 1.0 / p1H,
-                confidence = conf1H,
-                methodology = "Poisson segmentado 1er tiempo",
-                statisticalDrivers = listOf("Córners 1T actuales: $cur1H", "Minutos restantes 1T: ${rem1H.toInt()}"),
-                dataSufficiencyNote = if (match.statsHome.cornersFirstHalf == null && isLive) "Desglose 1T estimado desde total en vivo." else null
+            // Goles por equipo (Local y Visitante)
+            val teamGoalSpecs = listOf(
+                Triple(match.homeShortName, hg to expRemH, projHomeGoals to "HOME_GOALS"),
+                Triple(match.awayShortName, ag to expRemA, projAwayGoals to "AWAY_GOALS")
             )
-        } else {
-            val cur2H = (match.statsHome.cornersSecondHalf ?: 0) + (match.statsAway.cornersSecondHalf ?: 0)
-            val expRem2H = (priorTotalCorners * 0.54 / 45.0) * remaining
-            val p2H = poissonAtLeastK(expRem2H, (5 - cur2H).coerceAtLeast(0)).coerceIn(0.04, 0.96)
-            val conf2H = if (match.statsHome.cornersSecondHalf != null && match.statsAway.cornersSecondHalf != null && elapsed >= 55) {
-                ConfidenceLevel.ALTA
-            } else {
-                ConfidenceLevel.MEDIA
+            teamGoalSpecs.forEach { (sideLabel, curAndRem, projAndGrp) ->
+                val (curSideGoals, expSideRem) = curAndRem
+                val (projSide, grpId) = projAndGrp
+                listOf(0.5, 1.5, 2.5).forEach { line ->
+                    val needed = (ceil(line).toInt() - curSideGoals).coerceAtLeast(0)
+                    if (needed == 0) return@forEach
+                    val pOver = poissonAtLeastK(expSideRem, needed).coerceIn(0.03, 0.94)
+                    val pUnder = (1.0 - pOver).coerceIn(0.03, 0.94)
+                    if (projSide >= line) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.GOALS,
+                                marketName = "Goles $sideLabel",
+                                selection = "Más de $line",
+                                modelProbability = pOver,
+                                fairOdds = 1.0 / pOver,
+                                confidence = goalConf,
+                                methodology = "Poisson ofensivo individual frente a defensa rival",
+                                statisticalDrivers = listOf("Goles actuales $sideLabel: $curSideGoals • Proyección: ${formatRate(projSide)}") +
+                                    goalDrivers.take(2),
+                                mainRisks = goalRisks,
+                                correlationGroup = grpId,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = projSide,
+                            lineValue = line,
+                            direction = Direction.OVER
+                        )
+                    } else if (line >= 1.5) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.GOALS,
+                                marketName = "Goles $sideLabel",
+                                selection = "Menos de $line",
+                                modelProbability = pUnder,
+                                fairOdds = 1.0 / pUnder,
+                                confidence = goalConf,
+                                methodology = "Poisson ofensivo individual frente a defensa rival",
+                                statisticalDrivers = listOf("Goles actuales $sideLabel: $curSideGoals • Proyección: ${formatRate(projSide)}") +
+                                    goalDrivers.take(2),
+                                mainRisks = goalRisks,
+                                correlationGroup = grpId,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = projSide,
+                            lineValue = line,
+                            direction = Direction.UNDER
+                        )
+                    }
+                }
             }
-            markets += MarketAnalysis(
-                matchId = match.id,
-                matchTitle = matchTitle,
-                competitionName = compName,
-                category = MarketCategory.CORNERS,
-                marketName = "Córners 2do tiempo",
-                selection = "Más de 4.5 (2T)",
-                modelProbability = p2H,
-                fairOdds = 1.0 / p2H,
-                confidence = conf2H,
-                methodology = "Poisson segmentado 2do tiempo",
-                statisticalDrivers = listOf("Minutos restantes 2T: ${remaining.toInt()}"),
-                dataSufficiencyNote = if (match.statsHome.cornersSecondHalf == null) "Desglose exacto de córners 2T no provisto por la fuente." else null
-            )
-        }
 
-        // --- MERCADOS DE REMATES ---
-        val hShots = match.statsHome.shotsTotal ?: 0
-        val aShots = match.statsAway.shotsTotal ?: 0
-        val hSot = match.statsHome.shotsOnTarget ?: 0
-        val aSot = match.statsAway.shotsOnTarget ?: 0
-        val hasShots = match.statsHome.shotsTotal != null && match.statsAway.shotsTotal != null
-        val priorShots = (homeHistory?.avgShots ?: 12.8) + (awayHistory?.avgShots ?: 11.2)
-        val expRemShots = if (isLive && hasShots && elapsed >= 5.0) {
-            ((hShots + aShots) / elapsed * 0.65 + (priorShots / 90.0) * 0.35) * remaining
-        } else {
-            priorShots * (remaining / 90.0)
-        }
-        val shotsConfidence = when {
-            hasShots && elapsed >= 15 -> ConfidenceLevel.ALTA
-            !isLive || hasShots -> ConfidenceLevel.MEDIA
-            else -> ConfidenceLevel.BAJA
-        }
-        listOf(23.5, 26.5).forEach { line ->
-            val needed = (ceil(line).toInt() - (hShots + aShots)).coerceAtLeast(0)
-            val probShotsOver = if (needed == 0) 0.99 else poissonAtLeastK(expRemShots, needed).coerceIn(0.04, 0.96)
-            markets += MarketAnalysis(
-                matchId = match.id,
-                matchTitle = matchTitle,
-                competitionName = compName,
-                category = MarketCategory.SHOTS,
-                marketName = "Remates totales",
-                selection = "Más de $line",
-                modelProbability = probShotsOver,
-                fairOdds = 1.0 / probShotsOver,
-                confidence = shotsConfidence,
-                methodology = "Poisson de volumen de remates",
-                statisticalDrivers = listOf("Remates actuales: ${hShots + aShots}", "Proyección: ${formatRate(hShots + aShots + expRemShots)}"),
-                dataSufficiencyNote = if (!hasShots && isLive) "Remates totales no provistos por la fuente actual." else null
-            )
-        }
+            // Ambos equipos marcan (BTTS)
+            if (!(hg > 0 && ag > 0)) {
+                val pHomeScores = if (hg > 0) 1.0 else (1.0 - exp(-expRemH))
+                val pAwayScores = if (ag > 0) 1.0 else (1.0 - exp(-expRemA))
+                val pBttsYes = (pHomeScores * pAwayScores).coerceIn(0.04, 0.92)
+                val pBttsNo = (1.0 - pBttsYes).coerceIn(0.04, 0.92)
 
-        val hasSot = match.statsHome.shotsOnTarget != null && match.statsAway.shotsOnTarget != null
-        val priorSot = (homeHistory?.avgShotsOnTarget ?: 4.5) + (awayHistory?.avgShotsOnTarget ?: 3.9)
-        val expRemSot = if (isLive && hasSot && elapsed >= 5.0) {
-            ((hSot + aSot) / elapsed * 0.65 + (priorSot / 90.0) * 0.35) * remaining
-        } else {
-            priorSot * (remaining / 90.0)
-        }
-        val sotConfidence = when {
-            hasSot && elapsed >= 15 -> ConfidenceLevel.ALTA
-            !isLive || hasSot -> ConfidenceLevel.MEDIA
-            else -> ConfidenceLevel.BAJA
-        }
-        listOf(8.5, 10.5).forEach { line ->
-            val needed = (ceil(line).toInt() - (hSot + aSot)).coerceAtLeast(0)
-            val probSotOver = if (needed == 0) 0.99 else poissonAtLeastK(expRemSot, needed).coerceIn(0.04, 0.96)
-            markets += MarketAnalysis(
-                matchId = match.id,
-                matchTitle = matchTitle,
-                competitionName = compName,
-                category = MarketCategory.SHOTS,
-                marketName = "Remates a puerta",
-                selection = "Más de $line",
-                modelProbability = probSotOver,
-                fairOdds = 1.0 / probSotOver,
-                confidence = sotConfidence,
-                methodology = "Poisson de remates a puerta",
-                statisticalDrivers = listOf("A puerta actuales: ${hSot + aSot}", "Proyección: ${formatRate(hSot + aSot + expRemSot)}"),
-                dataSufficiencyNote = "Remates de jugadores individuales: requiere feed avanzado (no provisto)."
-            )
-        }
-
-        // --- MERCADOS DE GOLES ---
-        val hGoals = match.homeScore ?: 0
-        val aGoals = match.awayScore ?: 0
-        val curGoals = hGoals + aGoals
-        val priorHomeG = homeHistory?.avgGoalsFor ?: 1.48
-        val priorAwayG = awayHistory?.avgGoalsFor ?: 1.18
-
-        val liveXgHome = match.statsHome.expectedGoals ?: (hSot * 0.28)
-        val liveXgAway = match.statsAway.expectedGoals ?: (aSot * 0.28)
-        val expRemGoalsHome = if (isLive && elapsed >= 8.0) {
-            (0.5 * (liveXgHome / elapsed) + 0.5 * (priorHomeG / 90.0)) * remaining
-        } else {
-            priorHomeG * (remaining / 90.0)
-        }
-        val expRemGoalsAway = if (isLive && elapsed >= 8.0) {
-            (0.5 * (liveXgAway / elapsed) + 0.5 * (priorAwayG / 90.0)) * remaining
-        } else {
-            priorAwayG * (remaining / 90.0)
-        }
-        val expRemGoalsTotal = expRemGoalsHome + expRemGoalsAway
-
-        val goalMarketConfidence = if ((isLive && elapsed >= 20 && (hasSot || match.statsHome.expectedGoals != null)) ||
-            (homeHistory != null && awayHistory != null)
-        ) {
-            ConfidenceLevel.ALTA
-        } else {
-            ConfidenceLevel.MEDIA
-        }
-
-        listOf(1.5, 2.5, 3.5).forEach { line ->
-            val needed = (ceil(line).toInt() - curGoals).coerceAtLeast(0)
-            if (needed > 0) {
-                val probOver = poissonAtLeastK(expRemGoalsTotal, needed).coerceIn(0.03, 0.94)
-                markets += MarketAnalysis(
-                    matchId = match.id,
-                    matchTitle = matchTitle,
-                    competitionName = compName,
-                    category = MarketCategory.GOALS,
-                    marketName = "Más/Menos goles",
-                    selection = "Más de $line",
-                    modelProbability = probOver,
-                    fairOdds = 1.0 / probOver,
-                    realDecimalOdds = if (line == 2.5) match.odds?.over25 else null,
-                    confidence = goalMarketConfidence,
-                    methodology = "Poisson bivariado independiente de goles",
-                    statisticalDrivers = listOf(
-                        "Goles actuales: $curGoals ($hGoals - $aGoals)",
-                        "λ restante estimado: ${formatRate(expRemGoalsTotal)}"
-                    )
-                )
-                if (line >= 2.5) {
-                    val probUnder = (1.0 - probOver).coerceIn(0.04, 0.94)
-                    markets += MarketAnalysis(
+                markets += enrichMarketFields(
+                    base = MarketAnalysis(
                         matchId = match.id,
                         matchTitle = matchTitle,
                         competitionName = compName,
                         category = MarketCategory.GOALS,
-                        marketName = "Más/Menos goles",
-                        selection = "Menos de $line",
-                        modelProbability = probUnder,
-                        fairOdds = 1.0 / probUnder,
-                        realDecimalOdds = if (line == 2.5) match.odds?.under25 else null,
-                        confidence = goalMarketConfidence,
-                        methodology = "Poisson bivariado independiente de goles",
+                        marketName = "Ambos equipos marcan (BTTS)",
+                        selection = "Sí",
+                        modelProbability = pBttsYes,
+                        fairOdds = 1.0 / pBttsYes,
+                        realDecimalOdds = match.odds?.bttsYes,
+                        confidence = goalConf,
+                        methodology = "Supervivencia independiente Poisson ataque vs defensa rival",
                         statisticalDrivers = listOf(
-                            "Goles actuales: $curGoals ($hGoals - $aGoals)",
-                            "λ restante estimado: ${formatRate(expRemGoalsTotal)}"
-                        )
-                    )
-                }
-            }
-        }
+                            "Prob. anotar ${match.homeShortName}: ${(pHomeScores * 100).roundToInt()}% • ${match.awayShortName}: ${(pAwayScores * 100).roundToInt()}%"
+                        ) + goalDrivers.take(1),
+                        mainRisks = listOf("Un gol temprano desequilibrante puede cerrar el partido tácticamente"),
+                        correlationGroup = "BTTS",
+                        hasIndividualEvidence = true
+                    ),
+                    projectedValue = if (projHomeGoals > 0.9 && projAwayGoals > 0.9) 1.0 else 0.0,
+                    lineValue = null,
+                    direction = Direction.OUTCOME
+                )
 
-        // Ambos equipos marcan (BTTS)
-        if (!(hGoals > 0 && aGoals > 0)) {
-            val pHomeScoresMore = if (hGoals > 0) 1.0 else (1.0 - exp(-expRemGoalsHome))
-            val pAwayScoresMore = if (aGoals > 0) 1.0 else (1.0 - exp(-expRemGoalsAway))
-            val probBtts = (pHomeScoresMore * pAwayScoresMore).coerceIn(0.04, 0.94)
-            markets += MarketAnalysis(
-                matchId = match.id,
-                matchTitle = matchTitle,
-                competitionName = compName,
-                category = MarketCategory.GOALS,
-                marketName = "Ambos equipos marcan (BTTS)",
-                selection = "Sí",
-                modelProbability = probBtts,
-                fairOdds = 1.0 / probBtts,
-                realDecimalOdds = match.odds?.bttsYes,
-                confidence = goalMarketConfidence,
-                methodology = "Producto Poisson de supervivencia independiente",
-                statisticalDrivers = listOf(
-                    "${match.homeShortName} prob. anotar: ${(pHomeScoresMore * 100).roundToInt()}%",
-                    "${match.awayShortName} prob. anotar: ${(pAwayScoresMore * 100).roundToInt()}%"
-                )
-            )
-            val probBttsNo = (1.0 - probBtts).coerceIn(0.04, 0.94)
-            markets += MarketAnalysis(
-                matchId = match.id,
-                matchTitle = matchTitle,
-                competitionName = compName,
-                category = MarketCategory.GOALS,
-                marketName = "Ambos equipos marcan (BTTS)",
-                selection = "No",
-                modelProbability = probBttsNo,
-                fairOdds = 1.0 / probBttsNo,
-                realDecimalOdds = match.odds?.bttsNo,
-                confidence = goalMarketConfidence,
-                methodology = "Producto Poisson de supervivencia independiente",
-                statisticalDrivers = listOf(
-                    "${match.homeShortName} prob. anotar: ${(pHomeScoresMore * 100).roundToInt()}%",
-                    "${match.awayShortName} prob. anotar: ${(pAwayScoresMore * 100).roundToInt()}%"
-                )
-            )
-        }
-
-        // --- MERCADOS DE DISCIPLINA (TARJETAS) ---
-        val hasCardTelemetry = match.statsHome.yellowCards != null &&
-            match.statsAway.yellowCards != null &&
-            match.statsHome.fouls != null &&
-            match.statsAway.fouls != null
-        val hY = match.statsHome.yellowCards ?: 0
-        val aY = match.statsAway.yellowCards ?: 0
-        val hR = match.statsHome.redCards ?: 0
-        val aR = match.statsAway.redCards ?: 0
-        val curCards = hY + aY + hR + aR
-        val priorCards = (homeHistory?.avgCards ?: 2.1) + (awayHistory?.avgCards ?: 2.2)
-        val tightnessBonus = if (abs(hGoals - aGoals) <= 1) 1.15 else 0.90
-        val expRemCards = if (isLive && elapsed >= 10.0) {
-            ((curCards / elapsed) * 0.55 + (priorCards / 90.0) * 0.45) * remaining * tightnessBonus
-        } else {
-            priorCards * (remaining / 90.0)
-        }
-        val cardsConfidence = when {
-            isLive && elapsed >= 20 && hasCardTelemetry -> ConfidenceLevel.ALTA
-            !isLive || hasCardTelemetry || elapsed >= 20 -> ConfidenceLevel.MEDIA
-            else -> ConfidenceLevel.BAJA
-        }
-        listOf(3.5, 4.5, 5.5).forEach { line ->
-            val needed = (ceil(line).toInt() - curCards).coerceAtLeast(0)
-            if (needed > 0) {
-                val probCardsOver = poissonAtLeastK(expRemCards, needed).coerceIn(0.04, 0.94)
-                markets += MarketAnalysis(
-                    matchId = match.id,
-                    matchTitle = matchTitle,
-                    competitionName = compName,
-                    category = MarketCategory.CARDS,
-                    marketName = "Total de tarjetas",
-                    selection = "Más de $line",
-                    modelProbability = probCardsOver,
-                    fairOdds = 1.0 / probCardsOver,
-                    confidence = cardsConfidence,
-                    methodology = "Modelo disciplinario ajustado por tensión del marcador",
-                    statisticalDrivers = listOf(
-                        "Tarjetas actuales: $curCards",
-                        "Factor tensión marcador: x${formatRate(tightnessBonus)}"
-                    )
-                )
-                if (line >= 4.5) {
-                    val probCardsUnder = (1.0 - probCardsOver).coerceIn(0.04, 0.94)
-                    markets += MarketAnalysis(
+                markets += enrichMarketFields(
+                    base = MarketAnalysis(
                         matchId = match.id,
                         matchTitle = matchTitle,
                         competitionName = compName,
-                        category = MarketCategory.CARDS,
-                        marketName = "Total de tarjetas",
-                        selection = "Menos de $line",
-                        modelProbability = probCardsUnder,
-                        fairOdds = 1.0 / probCardsUnder,
-                        confidence = cardsConfidence,
-                        methodology = "Modelo disciplinario ajustado por tensión del marcador",
+                        category = MarketCategory.GOALS,
+                        marketName = "Ambos equipos marcan (BTTS)",
+                        selection = "No",
+                        modelProbability = pBttsNo,
+                        fairOdds = 1.0 / pBttsNo,
+                        realDecimalOdds = match.odds?.bttsNo,
+                        confidence = goalConf,
+                        methodology = "Supervivencia independiente Poisson ataque vs defensa rival",
                         statisticalDrivers = listOf(
-                            "Tarjetas actuales: $curCards",
-                            "Factor tensión marcador: x${formatRate(tightnessBonus)}"
+                            "Prob. portería a cero: ${match.homeShortName} ${((1.0 - pAwayScores) * 100).roundToInt()}% • ${match.awayShortName} ${((1.0 - pHomeScores) * 100).roundToInt()}%"
+                        ),
+                        mainRisks = listOf("Un penalti o balón parado puede romper la portería a cero"),
+                        correlationGroup = "BTTS",
+                        hasIndividualEvidence = true
+                    ),
+                    projectedValue = if (projHomeGoals < 0.8 || projAwayGoals < 0.8) 1.0 else 0.0,
+                    lineValue = null,
+                    direction = Direction.OUTCOME
+                )
+            }
+
+            // Goles 1er tiempo y gol por equipo en 1T
+            if (!isLive || elapsed < 44.0) {
+                val share1H = 0.44
+                val frac1H = if (isLive) firstHalfRemaining / 45.0 else 1.0
+                val rem1HH = (rate90H * share1H * frac1H).coerceIn(0.03, 2.2)
+                val rem1HA = (rate90A * share1H * frac1H).coerceIn(0.03, 2.2)
+                val rem1HTotal = rem1HH + rem1HA
+                val proj1HTotal = curGoals + rem1HTotal
+
+                listOf(0.5, 1.5).forEach { line ->
+                    val needed1H = (ceil(line).toInt() - curGoals).coerceAtLeast(0)
+                    if (needed1H == 0) return@forEach
+                    val pOver1H = poissonAtLeastK(rem1HTotal, needed1H).coerceIn(0.04, 0.92)
+                    val pUnder1H = (1.0 - pOver1H).coerceIn(0.04, 0.92)
+                    if (proj1HTotal >= line) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.GOALS,
+                                marketName = "Goles 1er tiempo",
+                                selection = "Más de $line (1T)",
+                                modelProbability = pOver1H,
+                                fairOdds = 1.0 / pOver1H,
+                                confidence = goalConf,
+                                methodology = "Poisson segmentado de 1ra mitad (factor ritmo inicial 44%)",
+                                statisticalDrivers = listOf("Proyección 1er tiempo: ${formatRate(proj1HTotal)} goles"),
+                                mainRisks = listOf("Arranque conservador de estudio en los primeros 20 minutos"),
+                                correlationGroup = "GOALS_1H",
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = proj1HTotal,
+                            lineValue = line,
+                            direction = Direction.OVER
                         )
+                    } else {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.GOALS,
+                                marketName = "Goles 1er tiempo",
+                                selection = "Menos de $line (1T)",
+                                modelProbability = pUnder1H,
+                                fairOdds = 1.0 / pUnder1H,
+                                confidence = goalConf,
+                                methodology = "Poisson segmentado de 1ra mitad (factor ritmo inicial 44%)",
+                                statisticalDrivers = listOf("Proyección 1er tiempo: ${formatRate(proj1HTotal)} goles"),
+                                mainRisks = listOf("Gol temprano por error defensivo o transición rápida"),
+                                correlationGroup = "GOALS_1H",
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = proj1HTotal,
+                            lineValue = line,
+                            direction = Direction.UNDER
+                        )
+                    }
+                }
+
+                if (hg == 0 && rem1HH >= 0.45) {
+                    val pH1T = (1.0 - exp(-rem1HH)).coerceIn(0.05, 0.90)
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.GOALS,
+                            marketName = "Gol ${match.homeShortName} (1T)",
+                            selection = "Más de 0.5 (1T)",
+                            modelProbability = pH1T,
+                            fairOdds = 1.0 / pH1T,
+                            confidence = goalConf,
+                            methodology = "Poisson 1er tiempo por equipo",
+                            statisticalDrivers = listOf("Gol esperado Local en 1T: ${formatRate(rem1HH)}"),
+                            mainRisks = listOf("Planteamiento defensivo visitante en el primer acto"),
+                            correlationGroup = "HOME_GOALS_1H",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = rem1HH,
+                        lineValue = 0.5,
+                        direction = Direction.OVER
                     )
+                }
+                if (ag == 0 && rem1HA >= 0.45) {
+                    val pA1T = (1.0 - exp(-rem1HA)).coerceIn(0.05, 0.90)
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.GOALS,
+                            marketName = "Gol ${match.awayShortName} (1T)",
+                            selection = "Más de 0.5 (1T)",
+                            modelProbability = pA1T,
+                            fairOdds = 1.0 / pA1T,
+                            confidence = goalConf,
+                            methodology = "Poisson 1er tiempo por equipo",
+                            statisticalDrivers = listOf("Gol esperado Visitante en 1T: ${formatRate(rem1HA)}"),
+                            mainRisks = listOf("Control territorial inicial del equipo local"),
+                            correlationGroup = "AWAY_GOALS_1H",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = rem1HA,
+                        lineValue = 0.5,
+                        direction = Direction.OVER
+                    )
+                }
+            }
+
+            // Resultado: 1X2, Empate no apuesta (DNB), Doble Oportunidad (solo si hay ventaja real >= 14 pp)
+            val (pHome, pDraw, pAway) = computeDixonColes1x2(hg, ag, expRemH, expRemA)
+            val outcomeDrivers = listOf(
+                "Modelo Dixon-Coles → 1: ${(pHome * 100).roundToInt()}% • X: ${(pDraw * 100).roundToInt()}% • 2: ${(pAway * 100).roundToInt()}%"
+            ) + goalDrivers.take(1)
+
+            markets += enrichMarketFields(
+                base = MarketAnalysis(
+                    matchId = match.id,
+                    matchTitle = matchTitle,
+                    competitionName = compName,
+                    category = MarketCategory.OTHER,
+                    marketName = "Resultado del partido (1X2)",
+                    selection = "${match.homeShortName} (1)",
+                    modelProbability = pHome,
+                    fairOdds = 1.0 / pHome.coerceAtLeast(0.02),
+                    realDecimalOdds = match.odds?.homeWin,
+                    confidence = goalConf,
+                    methodology = "Matriz Poisson-Dixon-Coles (0..8 goles)",
+                    statisticalDrivers = outcomeDrivers,
+                    mainRisks = listOf("Empate tardío o falta de contundencia en el área"),
+                    correlationGroup = "HOME_OUTCOME",
+                    hasIndividualEvidence = true
+                ),
+                projectedValue = pHome,
+                lineValue = null,
+                direction = Direction.OUTCOME
+            )
+            markets += enrichMarketFields(
+                base = MarketAnalysis(
+                    matchId = match.id,
+                    matchTitle = matchTitle,
+                    competitionName = compName,
+                    category = MarketCategory.OTHER,
+                    marketName = "Resultado del partido (1X2)",
+                    selection = "Empate (X)",
+                    modelProbability = pDraw,
+                    fairOdds = 1.0 / pDraw.coerceAtLeast(0.02),
+                    realDecimalOdds = match.odds?.draw,
+                    confidence = goalConf,
+                    methodology = "Matriz Poisson-Dixon-Coles (0..8 goles)",
+                    statisticalDrivers = outcomeDrivers,
+                    mainRisks = listOf("Desequilibrio individual en tramo final"),
+                    correlationGroup = "DRAW_OUTCOME",
+                    hasIndividualEvidence = true
+                ),
+                projectedValue = pDraw,
+                lineValue = null,
+                direction = Direction.OUTCOME
+            )
+            markets += enrichMarketFields(
+                base = MarketAnalysis(
+                    matchId = match.id,
+                    matchTitle = matchTitle,
+                    competitionName = compName,
+                    category = MarketCategory.OTHER,
+                    marketName = "Resultado del partido (1X2)",
+                    selection = "${match.awayShortName} (2)",
+                    modelProbability = pAway,
+                    fairOdds = 1.0 / pAway.coerceAtLeast(0.02),
+                    realDecimalOdds = match.odds?.awayWin,
+                    confidence = goalConf,
+                    methodology = "Matriz Poisson-Dixon-Coles (0..8 goles)",
+                    statisticalDrivers = outcomeDrivers,
+                    mainRisks = listOf("Empuje local y factor estadio"),
+                    correlationGroup = "AWAY_OUTCOME",
+                    hasIndividualEvidence = true
+                ),
+                projectedValue = pAway,
+                lineValue = null,
+                direction = Direction.OUTCOME
+            )
+
+            val pDnbHome = (pHome / (pHome + pAway).coerceAtLeast(1e-6)).coerceIn(0.04, 0.94)
+            val pDnbAway = (pAway / (pHome + pAway).coerceAtLeast(1e-6)).coerceIn(0.04, 0.94)
+            if (pHome - pAway >= 0.08) {
+                markets += enrichMarketFields(
+                    base = MarketAnalysis(
+                        matchId = match.id,
+                        matchTitle = matchTitle,
+                        competitionName = compName,
+                        category = MarketCategory.OTHER,
+                        marketName = "Empate no apuesta (DNB)",
+                        selection = "${match.homeShortName} (DNB)",
+                        modelProbability = pDnbHome,
+                        fairOdds = 1.0 / pDnbHome,
+                        confidence = goalConf,
+                        methodology = "Probabilidad condicional sin empate P(1)/(P(1)+P(2))",
+                        statisticalDrivers = outcomeDrivers,
+                        mainRisks = listOf("Empate devuelve la apuesta; derrota local anula el pick"),
+                        correlationGroup = "HOME_OUTCOME",
+                        hasIndividualEvidence = true
+                    ),
+                    projectedValue = pDnbHome,
+                    lineValue = null,
+                    direction = Direction.OUTCOME
+                )
+            }
+            if (pAway - pHome >= 0.08) {
+                markets += enrichMarketFields(
+                    base = MarketAnalysis(
+                        matchId = match.id,
+                        matchTitle = matchTitle,
+                        competitionName = compName,
+                        category = MarketCategory.OTHER,
+                        marketName = "Empate no apuesta (DNB)",
+                        selection = "${match.awayShortName} (DNB)",
+                        modelProbability = pDnbAway,
+                        fairOdds = 1.0 / pDnbAway,
+                        confidence = goalConf,
+                        methodology = "Probabilidad condicional sin empate P(2)/(P(1)+P(2))",
+                        statisticalDrivers = outcomeDrivers,
+                        mainRisks = listOf("Empate devuelve la apuesta; reacción local anula el pick"),
+                        correlationGroup = "AWAY_OUTCOME",
+                        hasIndividualEvidence = true
+                    ),
+                    projectedValue = pDnbAway,
+                    lineValue = null,
+                    direction = Direction.OUTCOME
+                )
+            }
+
+            // Solo emitimos Doble Oportunidad si hay diferencial claro >= 14 pp
+            val p1X = (pHome + pDraw).coerceIn(0.05, 0.94)
+            val pX2 = (pDraw + pAway).coerceIn(0.05, 0.94)
+            if (pHome - pAway >= 0.14) {
+                markets += enrichMarketFields(
+                    base = MarketAnalysis(
+                        matchId = match.id,
+                        matchTitle = matchTitle,
+                        competitionName = compName,
+                        category = MarketCategory.OTHER,
+                        marketName = "Doble oportunidad",
+                        selection = "1X (${match.homeShortName} o Empate)",
+                        modelProbability = p1X,
+                        fairOdds = 1.0 / p1X,
+                        confidence = goalConf,
+                        methodology = "Suma matriz Dixon-Coles P(Local)+P(Empate) con superioridad local verificada",
+                        statisticalDrivers = outcomeDrivers,
+                        mainRisks = listOf("Victoria visitante por efectividad en contragolpes"),
+                        correlationGroup = "HOME_OUTCOME",
+                        hasIndividualEvidence = true
+                    ),
+                    projectedValue = p1X,
+                    lineValue = null,
+                    direction = Direction.OUTCOME
+                )
+            }
+            if (pAway - pHome >= 0.14) {
+                markets += enrichMarketFields(
+                    base = MarketAnalysis(
+                        matchId = match.id,
+                        matchTitle = matchTitle,
+                        competitionName = compName,
+                        category = MarketCategory.OTHER,
+                        marketName = "Doble oportunidad",
+                        selection = "X2 (Empate o ${match.awayShortName})",
+                        modelProbability = pX2,
+                        fairOdds = 1.0 / pX2,
+                        confidence = goalConf,
+                        methodology = "Suma matriz Dixon-Coles P(Empate)+P(Visitante) con superioridad visitante verificada",
+                        statisticalDrivers = outcomeDrivers,
+                        mainRisks = listOf("Remontada local por balón parado o expulsión"),
+                        correlationGroup = "AWAY_OUTCOME",
+                        hasIndividualEvidence = true
+                    ),
+                    projectedValue = pX2,
+                    lineValue = null,
+                    direction = Direction.OUTCOME
+                )
+            }
+        }
+
+        // =====================================================================
+        // 2. CÓRNERS (Binomial Negativa / Gamma-Poisson; sin valores genéricos)
+        // =====================================================================
+        val hasLiveCorners = isLive && elapsed >= 6.0 && hCor != null && aCor != null
+        val hasHistCorners = homeHistory?.avgCorners != null && awayHistory?.avgCorners != null
+
+        if (hasLiveCorners || hasHistCorners) {
+            val curCorH = hCor ?: 0
+            val curCorA = aCor ?: 0
+            val curCorTotal = curCorH + curCorA
+            val histHCor = homeHistory?.avgCorners
+            val histACor = awayHistory?.avgCorners
+            val wCorLive = if (hasLiveCorners) (if (hasHistCorners) elapsed / (elapsed + 26.0) else 1.0) else 0.0
+
+            val urgH = if (isLive && elapsed >= 55.0 && hg < ag && (ag - hg) <= 2) 1.16 else 1.0
+            val urgA = if (isLive && elapsed >= 55.0 && ag < hg && (hg - ag) <= 2) 1.16 else 1.0
+            val liveHCor90 = if (hasLiveCorners) ((curCorH + 0.15) / elapsed) * 90.0 * urgH else 0.0
+            val liveACor90 = if (hasLiveCorners) ((curCorA + 0.15) / elapsed) * 90.0 * urgA else 0.0
+
+            val rateH90 = when {
+                histHCor != null && hasLiveCorners -> (1.0 - wCorLive) * histHCor + wCorLive * liveHCor90
+                hasLiveCorners -> liveHCor90
+                else -> histHCor ?: 0.0
+            }
+            val rateA90 = when {
+                histACor != null && hasLiveCorners -> (1.0 - wCorLive) * histACor + wCorLive * liveACor90
+                hasLiveCorners -> liveACor90
+                else -> histACor ?: 0.0
+            }
+
+            val expRemCorH = rateH90 * (remaining / 90.0)
+            val expRemCorA = rateA90 * (remaining / 90.0)
+            val expRemCorTotal = max(0.1, expRemCorH + expRemCorA)
+            val projCorTotal = curCorTotal + expRemCorTotal
+            val projCorH = curCorH + expRemCorH
+            val projCorA = curCorA + expRemCorA
+
+            val cornerConf = when {
+                (hasLiveCorners && elapsed >= 20.0) || (hasHistCorners && !isLive) -> ConfidenceLevel.ALTA
+                hasLiveCorners && elapsed >= 10.0 -> ConfidenceLevel.MEDIA
+                else -> ConfidenceLevel.BAJA
+            }
+
+            val cornerDrivers = buildList {
+                add(
+                    if (hasLiveCorners) {
+                        "Córners en vivo: $curCorH ${match.homeShortName} / $curCorA ${match.awayShortName} (${elapsed.toInt()}')"
+                    } else {
+                        "Promedio histórico de córners: ${formatRate(histHCor ?: 0.0)} vs ${formatRate(histACor ?: 0.0)}"
+                    }
+                )
+                add("Proyección Gamma-Poisson: ${formatRate(projCorTotal)} córners totales (${formatRate(projCorH)} - ${formatRate(projCorA)})")
+                if (hPoss != null && aPoss != null) add("Posesión territorial: $hPoss% vs $aPoss%")
+            }
+            val cornerRisks = listOf(
+                "Ventaja amplia en el marcador reduce la presión por bandas",
+                "Alta sobredispersión natural en rachas de saques de esquina"
+            )
+
+            listOf(5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5).forEach { line ->
+                val needed = (ceil(line).toInt() - curCorTotal).coerceAtLeast(0)
+                if (needed == 0) return@forEach
+                val pOver = negBinAtLeastK(expRemCorTotal, 0.14, needed).coerceIn(0.03, 0.94)
+                val pUnder = (1.0 - pOver).coerceIn(0.03, 0.94)
+                val realOverOdds = if (line == 9.5) match.odds?.cornersOver95 else null
+                val realUnderOdds = if (line == 9.5) match.odds?.cornersUnder95 else null
+
+                if (projCorTotal >= line - 0.1 || (realOverOdds != null && pOver > MIN_HIT_PROBABILITY)) {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.CORNERS,
+                            marketName = "Total de córners",
+                            selection = "Más de $line",
+                            modelProbability = pOver,
+                            fairOdds = 1.0 / pOver,
+                            realDecimalOdds = realOverOdds,
+                            confidence = cornerConf,
+                            methodology = "Binomial Negativa de córners (proyección=${formatRate(projCorTotal)}, k=0.14)",
+                            statisticalDrivers = cornerDrivers,
+                            mainRisks = cornerRisks,
+                            correlationGroup = "CORNERS_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projCorTotal,
+                        lineValue = line,
+                        direction = Direction.OVER
+                    )
+                }
+
+                if (projCorTotal <= line + 0.1 || (realUnderOdds != null && pUnder > MIN_HIT_PROBABILITY)) {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.CORNERS,
+                            marketName = "Total de córners",
+                            selection = "Menos de $line",
+                            modelProbability = pUnder,
+                            fairOdds = 1.0 / pUnder,
+                            realDecimalOdds = realUnderOdds,
+                            confidence = cornerConf,
+                            methodology = "Binomial Negativa de córners (proyección=${formatRate(projCorTotal)}, k=0.14)",
+                            statisticalDrivers = cornerDrivers,
+                            mainRisks = cornerRisks,
+                            correlationGroup = "CORNERS_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projCorTotal,
+                        lineValue = line,
+                        direction = Direction.UNDER
+                    )
+                }
+            }
+
+            // Córners por equipo
+            data class TeamCornerSpec(
+                val label: String,
+                val cur: Int,
+                val expRem: Double,
+                val proj: Double,
+                val lines: List<Double>,
+                val grp: String
+            )
+            listOf(
+                TeamCornerSpec(match.homeShortName, curCorH, expRemCorH, projCorH, listOf(3.5, 4.5, 5.5, 6.5), "HOME_CORNERS"),
+                TeamCornerSpec(match.awayShortName, curCorA, expRemCorA, projCorA, listOf(2.5, 3.5, 4.5, 5.5), "AWAY_CORNERS")
+            ).forEach { spec ->
+                spec.lines.forEach { line ->
+                    val needed = (ceil(line).toInt() - spec.cur).coerceAtLeast(0)
+                    if (needed == 0) return@forEach
+                    val pOver = negBinAtLeastK(max(0.05, spec.expRem), 0.15, needed).coerceIn(0.04, 0.94)
+                    val pUnder = (1.0 - pOver).coerceIn(0.04, 0.94)
+                    if (spec.proj >= line) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.CORNERS,
+                                marketName = "Córners ${spec.label}",
+                                selection = "Más de $line",
+                                modelProbability = pOver,
+                                fairOdds = 1.0 / pOver,
+                                confidence = cornerConf,
+                                methodology = "Binomial Negativa por equipo",
+                                statisticalDrivers = listOf("Córners ${spec.label}: ${spec.cur} actual • Proyección: ${formatRate(spec.proj)}"),
+                                mainRisks = cornerRisks,
+                                correlationGroup = spec.grp,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = spec.proj,
+                            lineValue = line,
+                            direction = Direction.OVER
+                        )
+                    } else {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.CORNERS,
+                                marketName = "Córners ${spec.label}",
+                                selection = "Menos de $line",
+                                modelProbability = pUnder,
+                                fairOdds = 1.0 / pUnder,
+                                confidence = cornerConf,
+                                methodology = "Binomial Negativa por equipo",
+                                statisticalDrivers = listOf("Córners ${spec.label}: ${spec.cur} actual • Proyección: ${formatRate(spec.proj)}"),
+                                mainRisks = cornerRisks,
+                                correlationGroup = spec.grp,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = spec.proj,
+                            lineValue = line,
+                            direction = Direction.UNDER
+                        )
+                    }
+                }
+            }
+
+            // Córners 1er tiempo
+            if (!isLive || elapsed < 44.0) {
+                val cur1H = (match.statsHome.cornersFirstHalf ?: if (elapsed <= 45.0) curCorH else 0) +
+                    (match.statsAway.cornersFirstHalf ?: if (elapsed <= 45.0) curCorA else 0)
+                val h1Rate = homeHistory?.avgCornersFirstHalf ?: (rateH90 * 0.46)
+                val a1Rate = awayHistory?.avgCornersFirstHalf ?: (rateA90 * 0.46)
+                val expRem1HC = if (isLive) max(0.08, (cur1H / max(6.0, elapsed)) * firstHalfRemaining) else (h1Rate + a1Rate)
+                val proj1HC = cur1H + expRem1HC
+
+                listOf(3.5, 4.5, 5.5).forEach { line ->
+                    val needed = (ceil(line).toInt() - cur1H).coerceAtLeast(0)
+                    if (needed == 0) return@forEach
+                    val pOver = negBinAtLeastK(expRem1HC, 0.14, needed).coerceIn(0.04, 0.93)
+                    val pUnder = (1.0 - pOver).coerceIn(0.04, 0.93)
+                    if (proj1HC >= line) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.CORNERS,
+                                marketName = "Córners 1er tiempo",
+                                selection = "Más de $line (1T)",
+                                modelProbability = pOver,
+                                fairOdds = 1.0 / pOver,
+                                confidence = cornerConf,
+                                methodology = "Binomial Negativa segmentada 1er tiempo",
+                                statisticalDrivers = listOf("Córners 1T actuales: $cur1H • Proyección 1T: ${formatRate(proj1HC)}"),
+                                mainRisks = cornerRisks,
+                                correlationGroup = "CORNERS_1H",
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = proj1HC,
+                            lineValue = line,
+                            direction = Direction.OVER
+                        )
+                    } else {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.CORNERS,
+                                marketName = "Córners 1er tiempo",
+                                selection = "Menos de $line (1T)",
+                                modelProbability = pUnder,
+                                fairOdds = 1.0 / pUnder,
+                                confidence = cornerConf,
+                                methodology = "Binomial Negativa segmentada 1er tiempo",
+                                statisticalDrivers = listOf("Córners 1T actuales: $cur1H • Proyección 1T: ${formatRate(proj1HC)}"),
+                                mainRisks = cornerRisks,
+                                correlationGroup = "CORNERS_1H",
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = proj1HC,
+                            lineValue = line,
+                            direction = Direction.UNDER
+                        )
+                    }
                 }
             }
         }
 
-        // --- OTROS MERCADOS (1X2, Doble Oportunidad) ---
-        val outcomeConfidence = if ((isLive && elapsed >= 25 && (hasSot || match.statsHome.expectedGoals != null)) ||
-            (homeHistory != null && awayHistory != null)
-        ) {
-            ConfidenceLevel.ALTA
-        } else {
-            ConfidenceLevel.MEDIA
+        // =====================================================================
+        // 3. REMATES TOTALES Y A PUERTA (Binomial Negativa; sin líneas fijas)
+        // =====================================================================
+        val hasLiveShots = isLive && elapsed >= 6.0 && hShots != null && aShots != null
+        val hasHistShots = homeHistory?.avgShots != null && awayHistory?.avgShots != null
+
+        if (hasLiveShots || hasHistShots) {
+            val curSH = hShots ?: 0
+            val curSA = aShots ?: 0
+            val curSTotal = curSH + curSA
+            val histSH = homeHistory?.avgShots
+            val histSA = awayHistory?.avgShots
+            val wSLive = if (hasLiveShots) (if (hasHistShots) elapsed / (elapsed + 24.0) else 1.0) else 0.0
+
+            val rateSH90 = when {
+                histSH != null && hasLiveShots -> (1.0 - wSLive) * histSH + wSLive * ((curSH / elapsed) * 90.0)
+                hasLiveShots -> (curSH / elapsed) * 90.0
+                else -> histSH ?: 0.0
+            }
+            val rateSA90 = when {
+                histSA != null && hasLiveShots -> (1.0 - wSLive) * histSA + wSLive * ((curSA / elapsed) * 90.0)
+                hasLiveShots -> (curSA / elapsed) * 90.0
+                else -> histSA ?: 0.0
+            }
+
+            val expRemSH = max(0.2, rateSH90 * (remaining / 90.0))
+            val expRemSA = max(0.2, rateSA90 * (remaining / 90.0))
+            val expRemSTotal = expRemSH + expRemSA
+            val projSTotal = curSTotal + expRemSTotal
+            val projSH = curSH + expRemSH
+            val projSA = curSA + expRemSA
+
+            val shotsConf = when {
+                (hasLiveShots && elapsed >= 16.0) || (hasHistShots && !isLive) -> ConfidenceLevel.ALTA
+                hasLiveShots && elapsed >= 8.0 -> ConfidenceLevel.MEDIA
+                else -> ConfidenceLevel.BAJA
+            }
+            val shotDrivers = listOf(
+                if (hasLiveShots) {
+                    "Remates reales en vivo: $curSH ${match.homeShortName} / $curSA ${match.awayShortName} (${elapsed.toInt()}')"
+                } else {
+                    "Promedio histórico de remates: ${formatRate(histSH ?: 0.0)} vs ${formatRate(histSA ?: 0.0)}"
+                },
+                "Proyección final de volumen ofensivo: ${formatRate(projSTotal)} remates"
+            )
+            val shotRisks = listOf("Bloque defensivo bajo si el favorito toma ventaja cómoda")
+
+            listOf(16.5, 18.5, 20.5, 22.5, 24.5, 26.5, 28.5).forEach { line ->
+                val needed = (ceil(line).toInt() - curSTotal).coerceAtLeast(0)
+                if (needed == 0) return@forEach
+                val pOver = negBinAtLeastK(expRemSTotal, 0.09, needed).coerceIn(0.03, 0.94)
+                val pUnder = (1.0 - pOver).coerceIn(0.03, 0.94)
+                if (projSTotal >= line) {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.SHOTS,
+                            marketName = "Remates totales",
+                            selection = "Más de $line",
+                            modelProbability = pOver,
+                            fairOdds = 1.0 / pOver,
+                            confidence = shotsConf,
+                            methodology = "Binomial Negativa de volumen ofensivo (proyección=${formatRate(projSTotal)})",
+                            statisticalDrivers = shotDrivers,
+                            mainRisks = shotRisks,
+                            correlationGroup = "SHOTS_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projSTotal,
+                        lineValue = line,
+                        direction = Direction.OVER
+                    )
+                } else {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.SHOTS,
+                            marketName = "Remates totales",
+                            selection = "Menos de $line",
+                            modelProbability = pUnder,
+                            fairOdds = 1.0 / pUnder,
+                            confidence = shotsConf,
+                            methodology = "Binomial Negativa de volumen ofensivo (proyección=${formatRate(projSTotal)})",
+                            statisticalDrivers = shotDrivers,
+                            mainRisks = shotRisks,
+                            correlationGroup = "SHOTS_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projSTotal,
+                        lineValue = line,
+                        direction = Direction.UNDER
+                    )
+                }
+            }
+
+            data class TeamShotSpec(val label: String, val cur: Int, val expRem: Double, val proj: Double, val lines: List<Double>, val grp: String)
+            listOf(
+                TeamShotSpec(match.homeShortName, curSH, expRemSH, projSH, listOf(8.5, 10.5, 12.5, 14.5), "HOME_SHOTS"),
+                TeamShotSpec(match.awayShortName, curSA, expRemSA, projSA, listOf(6.5, 8.5, 10.5, 12.5), "AWAY_SHOTS")
+            ).forEach { spec ->
+                spec.lines.forEach { line ->
+                    val needed = (ceil(line).toInt() - spec.cur).coerceAtLeast(0)
+                    if (needed == 0) return@forEach
+                    val pOver = negBinAtLeastK(spec.expRem, 0.10, needed).coerceIn(0.04, 0.94)
+                    val pUnder = (1.0 - pOver).coerceIn(0.04, 0.94)
+                    if (spec.proj >= line) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.SHOTS,
+                                marketName = "Remates ${spec.label}",
+                                selection = "Más de $line",
+                                modelProbability = pOver,
+                                fairOdds = 1.0 / pOver,
+                                confidence = shotsConf,
+                                methodology = "Binomial Negativa de remates por equipo",
+                                statisticalDrivers = listOf("Remates ${spec.label}: ${spec.cur} actual • Proyección: ${formatRate(spec.proj)}"),
+                                mainRisks = shotRisks,
+                                correlationGroup = spec.grp,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = spec.proj,
+                            lineValue = line,
+                            direction = Direction.OVER
+                        )
+                    } else {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.SHOTS,
+                                marketName = "Remates ${spec.label}",
+                                selection = "Menos de $line",
+                                modelProbability = pUnder,
+                                fairOdds = 1.0 / pUnder,
+                                confidence = shotsConf,
+                                methodology = "Binomial Negativa de remates por equipo",
+                                statisticalDrivers = listOf("Remates ${spec.label}: ${spec.cur} actual • Proyección: ${formatRate(spec.proj)}"),
+                                mainRisks = shotRisks,
+                                correlationGroup = spec.grp,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = spec.proj,
+                            lineValue = line,
+                            direction = Direction.UNDER
+                        )
+                    }
+                }
+            }
         }
-        val (pHomeWin, pDraw, pAwayWin) = compute1x2Probabilities(
-            currentHomeGoals = hGoals,
-            currentAwayGoals = aGoals,
-            lambdaRemHome = expRemGoalsHome,
-            lambdaRemAway = expRemGoalsAway
-        )
-        markets += MarketAnalysis(
-            matchId = match.id,
-            matchTitle = matchTitle,
-            competitionName = compName,
-            category = MarketCategory.OTHER,
-            marketName = "Resultado del partido (1X2)",
-            selection = "${match.homeShortName} (1)",
-            modelProbability = pHomeWin,
-            fairOdds = 1.0 / pHomeWin.coerceAtLeast(0.02),
-            realDecimalOdds = match.odds?.homeWin,
-            confidence = outcomeConfidence,
-            methodology = "Matriz de resultados Poisson (k=0..8)",
-            statisticalDrivers = listOf("1: ${(pHomeWin * 100).roundToInt()}% | X: ${(pDraw * 100).roundToInt()}% | 2: ${(pAwayWin * 100).roundToInt()}%")
-        )
-        markets += MarketAnalysis(
-            matchId = match.id,
-            matchTitle = matchTitle,
-            competitionName = compName,
-            category = MarketCategory.OTHER,
-            marketName = "Resultado del partido (1X2)",
-            selection = "${match.awayShortName} (2)",
-            modelProbability = pAwayWin,
-            fairOdds = 1.0 / pAwayWin.coerceAtLeast(0.02),
-            realDecimalOdds = match.odds?.awayWin,
-            confidence = outcomeConfidence,
-            methodology = "Matriz de resultados Poisson (k=0..8)",
-            statisticalDrivers = listOf("1: ${(pHomeWin * 100).roundToInt()}% | X: ${(pDraw * 100).roundToInt()}% | 2: ${(pAwayWin * 100).roundToInt()}%")
-        )
-        markets += MarketAnalysis(
-            matchId = match.id,
-            matchTitle = matchTitle,
-            competitionName = compName,
-            category = MarketCategory.OTHER,
-            marketName = "Doble oportunidad",
-            selection = "1X (${match.homeShortName} o Empate)",
-            modelProbability = (pHomeWin + pDraw).coerceIn(0.05, 0.94),
-            fairOdds = 1.0 / (pHomeWin + pDraw).coerceAtLeast(0.05),
-            confidence = outcomeConfidence,
-            methodology = "Suma de matriz Poisson P(Local) + P(Empate)",
-            statisticalDrivers = listOf("Cobertura ante empate o triunfo local")
-        )
-        markets += MarketAnalysis(
-            matchId = match.id,
-            matchTitle = matchTitle,
-            competitionName = compName,
-            category = MarketCategory.OTHER,
-            marketName = "Doble oportunidad",
-            selection = "X2 (Empate o ${match.awayShortName})",
-            modelProbability = (pDraw + pAwayWin).coerceIn(0.05, 0.94),
-            fairOdds = 1.0 / (pDraw + pAwayWin).coerceAtLeast(0.05),
-            confidence = outcomeConfidence,
-            methodology = "Suma de matriz Poisson P(Empate) + P(Visitante)",
-            statisticalDrivers = listOf("Cobertura ante empate o triunfo visitante")
-        )
+
+        val hasLiveSot = isLive && elapsed >= 6.0 && hSot != null && aSot != null
+        val hasHistSot = homeHistory?.avgShotsOnTarget != null && awayHistory?.avgShotsOnTarget != null
+
+        if (hasLiveSot || hasHistSot) {
+            val curSotH = hSot ?: 0
+            val curSotA = aSot ?: 0
+            val curSotTotal = curSotH + curSotA
+            val histSotH = homeHistory?.avgShotsOnTarget
+            val histSotA = awayHistory?.avgShotsOnTarget
+            val wSot = if (hasLiveSot) (if (hasHistSot) elapsed / (elapsed + 24.0) else 1.0) else 0.0
+
+            val rateSotH90 = when {
+                histSotH != null && hasLiveSot -> (1.0 - wSot) * histSotH + wSot * ((curSotH / elapsed) * 90.0)
+                hasLiveSot -> (curSotH / elapsed) * 90.0
+                else -> histSotH ?: 0.0
+            }
+            val rateSotA90 = when {
+                histSotA != null && hasLiveSot -> (1.0 - wSot) * histSotA + wSot * ((curSotA / elapsed) * 90.0)
+                hasLiveSot -> (curSotA / elapsed) * 90.0
+                else -> histSotA ?: 0.0
+            }
+
+            val expRemSotH = max(0.1, rateSotH90 * (remaining / 90.0))
+            val expRemSotA = max(0.1, rateSotA90 * (remaining / 90.0))
+            val expRemSotTotal = expRemSotH + expRemSotA
+            val projSotTotal = curSotTotal + expRemSotTotal
+            val projSotH = curSotH + expRemSotH
+            val projSotA = curSotA + expRemSotA
+
+            val sotConf = when {
+                (hasLiveSot && elapsed >= 16.0) || (hasHistSot && !isLive) -> ConfidenceLevel.ALTA
+                hasLiveSot && elapsed >= 8.0 -> ConfidenceLevel.MEDIA
+                else -> ConfidenceLevel.BAJA
+            }
+
+            listOf(5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5).forEach { line ->
+                val needed = (ceil(line).toInt() - curSotTotal).coerceAtLeast(0)
+                if (needed == 0) return@forEach
+                val pOver = negBinAtLeastK(expRemSotTotal, 0.11, needed).coerceIn(0.04, 0.94)
+                val pUnder = (1.0 - pOver).coerceIn(0.04, 0.94)
+                if (projSotTotal >= line) {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.SHOTS,
+                            marketName = "Remates a puerta",
+                            selection = "Más de $line",
+                            modelProbability = pOver,
+                            fairOdds = 1.0 / pOver,
+                            confidence = sotConf,
+                            methodology = "Binomial Negativa de remates entre los tres palos (proy=${formatRate(projSotTotal)})",
+                            statisticalDrivers = listOf(
+                                "A puerta actuales: $curSotH Local / $curSotA Visitante",
+                                "Proyección final: ${formatRate(projSotTotal)} a puerta"
+                            ),
+                            mainRisks = listOf("Baja eficacia de puntería o remates bloqueados en bloque medio"),
+                            correlationGroup = "SOT_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projSotTotal,
+                        lineValue = line,
+                        direction = Direction.OVER
+                    )
+                } else {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.SHOTS,
+                            marketName = "Remates a puerta",
+                            selection = "Menos de $line",
+                            modelProbability = pUnder,
+                            fairOdds = 1.0 / pUnder,
+                            confidence = sotConf,
+                            methodology = "Binomial Negativa de remates entre los tres palos (proy=${formatRate(projSotTotal)})",
+                            statisticalDrivers = listOf(
+                                "A puerta actuales: $curSotH Local / $curSotA Visitante",
+                                "Proyección final: ${formatRate(projSotTotal)} a puerta"
+                            ),
+                            mainRisks = listOf("Cambios ofensivos en el último tercio"),
+                            correlationGroup = "SOT_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projSotTotal,
+                        lineValue = line,
+                        direction = Direction.UNDER
+                    )
+                }
+            }
+
+            data class TeamSotSpec(val label: String, val cur: Int, val expRem: Double, val proj: Double, val grp: String)
+            listOf(
+                TeamSotSpec(match.homeShortName, curSotH, expRemSotH, projSotH, "HOME_SOT"),
+                TeamSotSpec(match.awayShortName, curSotA, expRemSotA, projSotA, "AWAY_SOT")
+            ).forEach { spec ->
+                listOf(2.5, 3.5, 4.5, 5.5).forEach { line ->
+                    val needed = (ceil(line).toInt() - spec.cur).coerceAtLeast(0)
+                    if (needed == 0) return@forEach
+                    val pOver = negBinAtLeastK(spec.expRem, 0.12, needed).coerceIn(0.04, 0.93)
+                    val pUnder = (1.0 - pOver).coerceIn(0.04, 0.93)
+                    if (spec.proj >= line) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.SHOTS,
+                                marketName = "Remates a puerta ${spec.label}",
+                                selection = "Más de $line",
+                                modelProbability = pOver,
+                                fairOdds = 1.0 / pOver,
+                                confidence = sotConf,
+                                methodology = "Binomial Negativa de precisión a puerta por equipo",
+                                statisticalDrivers = listOf("A puerta ${spec.label}: ${spec.cur} • Proyección: ${formatRate(spec.proj)}"),
+                                mainRisks = listOf("Rotación o repliegue tras adelantarse"),
+                                correlationGroup = spec.grp,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = spec.proj,
+                            lineValue = line,
+                            direction = Direction.OVER
+                        )
+                    } else {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.SHOTS,
+                                marketName = "Remates a puerta ${spec.label}",
+                                selection = "Menos de $line",
+                                modelProbability = pUnder,
+                                fairOdds = 1.0 / pUnder,
+                                confidence = sotConf,
+                                methodology = "Binomial Negativa de precisión a puerta por equipo",
+                                statisticalDrivers = listOf("A puerta ${spec.label}: ${spec.cur} • Proyección: ${formatRate(spec.proj)}"),
+                                mainRisks = listOf("Aumento de disparos lejanos por urgencia de marcador"),
+                                correlationGroup = spec.grp,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = spec.proj,
+                            lineValue = line,
+                            direction = Direction.UNDER
+                        )
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // 4. TARJETAS & DISCIPLINA (Faltas reales + Árbitro + Tensión marcador)
+        // =====================================================================
+        val hasLiveCardStats = isLive && elapsed >= 10.0 &&
+            match.statsHome.yellowCards != null &&
+            match.statsAway.yellowCards != null &&
+            match.statsHome.fouls != null &&
+            match.statsAway.fouls != null
+        val hasHistCardStats = homeHistory?.avgCards != null && awayHistory?.avgCards != null
+
+        if (hasLiveCardStats || hasHistCardStats) {
+            val hY = match.statsHome.yellowCards ?: 0
+            val aY = match.statsAway.yellowCards ?: 0
+            val hR = match.statsHome.redCards ?: 0
+            val aR = match.statsAway.redCards ?: 0
+            val curCardsH = hY + hR
+            val curCardsA = aY + aR
+            val curCards = curCardsH + curCardsA
+            val foulsH = match.statsHome.fouls ?: 0
+            val foulsA = match.statsAway.fouls ?: 0
+
+            val tightnessBonus = if (abs(hg - ag) <= 1) 1.15 else 0.84
+            val koCardBonus = if (match.isKnockout) 1.10 else 1.0
+            val refMult = match.referee?.avgCardsPerMatch?.let { (it / 4.2).coerceIn(0.75, 1.35) } ?: 1.0
+
+            val liveRateH90 = if (hasLiveCardStats) {
+                ((curCardsH * 0.55 + 0.45 * (foulsH * 0.14 * refMult)) / elapsed) * 90.0 * tightnessBonus * koCardBonus
+            } else 0.0
+            val liveRateA90 = if (hasLiveCardStats) {
+                ((curCardsA * 0.55 + 0.45 * (foulsA * 0.14 * refMult)) / elapsed) * 90.0 * tightnessBonus * koCardBonus
+            } else 0.0
+
+            val wCards = if (hasLiveCardStats) (if (hasHistCardStats) elapsed / (elapsed + 25.0) else 1.0) else 0.0
+            val rateCH90 = when {
+                homeHistory?.avgCards != null && hasLiveCardStats -> (1.0 - wCards) * homeHistory.avgCards + wCards * liveRateH90
+                hasLiveCardStats -> liveRateH90
+                else -> homeHistory?.avgCards ?: 0.0
+            }
+            val rateCA90 = when {
+                awayHistory?.avgCards != null && hasLiveCardStats -> (1.0 - wCards) * awayHistory.avgCards + wCards * liveRateA90
+                hasLiveCardStats -> liveRateA90
+                else -> awayHistory?.avgCards ?: 0.0
+            }
+
+            val expRemCH = max(0.08, rateCH90 * (remaining / 90.0))
+            val expRemCA = max(0.08, rateCA90 * (remaining / 90.0))
+            val expRemCTotal = expRemCH + expRemCA
+            val projCTotal = curCards + expRemCTotal
+            val projCH = curCardsH + expRemCH
+            val projCA = curCardsA + expRemCA
+
+            val cardsConf = when {
+                (hasLiveCardStats && elapsed >= 20.0) || (hasHistCardStats && !isLive) -> ConfidenceLevel.ALTA
+                hasLiveCardStats -> ConfidenceLevel.MEDIA
+                else -> ConfidenceLevel.BAJA
+            }
+
+            val cardDrivers = listOf(
+                if (hasLiveCardStats) {
+                    "Tarjetas $curCards (${hY + aY}A/${hR + aR}R) • Faltas $foulsH-$foulsA (${elapsed.toInt()}')"
+                } else {
+                    "Promedio disciplinario histórico: ${formatRate(homeHistory?.avgCards ?: 0.0)} + ${formatRate(awayHistory?.avgCards ?: 0.0)}"
+                },
+                "Proyección disciplinaria: ${formatRate(projCTotal)} tarjetas" +
+                    (match.referee?.let { " • Árbitro: ${it.name}" } ?: "")
+            )
+            val cardRisks = listOf("Criterio arbitral permisivo o resolución temprana del marcador")
+
+            listOf(2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5).forEach { line ->
+                val needed = (ceil(line).toInt() - curCards).coerceAtLeast(0)
+                if (needed == 0) return@forEach
+                val pOver = negBinAtLeastK(expRemCTotal, 0.16, needed).coerceIn(0.04, 0.94)
+                val pUnder = (1.0 - pOver).coerceIn(0.04, 0.94)
+                if (projCTotal >= line) {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.CARDS,
+                            marketName = "Total de tarjetas",
+                            selection = "Más de $line",
+                            modelProbability = pOver,
+                            fairOdds = 1.0 / pOver,
+                            confidence = cardsConf,
+                            methodology = "Modelo disciplinario por faltas, tensión del marcador y árbitro",
+                            statisticalDrivers = cardDrivers,
+                            mainRisks = cardRisks,
+                            correlationGroup = "CARDS_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projCTotal,
+                        lineValue = line,
+                        direction = Direction.OVER
+                    )
+                } else {
+                    markets += enrichMarketFields(
+                        base = MarketAnalysis(
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = MarketCategory.CARDS,
+                            marketName = "Total de tarjetas",
+                            selection = "Menos de $line",
+                            modelProbability = pUnder,
+                            fairOdds = 1.0 / pUnder,
+                            confidence = cardsConf,
+                            methodology = "Modelo disciplinario por faltas, tensión del marcador y árbitro",
+                            statisticalDrivers = cardDrivers,
+                            mainRisks = cardRisks,
+                            correlationGroup = "CARDS_TOTAL",
+                            hasIndividualEvidence = true
+                        ),
+                        projectedValue = projCTotal,
+                        lineValue = line,
+                        direction = Direction.UNDER
+                    )
+                }
+            }
+
+            data class TeamCardSpec(val label: String, val cur: Int, val expRem: Double, val proj: Double, val grp: String)
+            listOf(
+                TeamCardSpec(match.homeShortName, curCardsH, expRemCH, projCH, "HOME_CARDS"),
+                TeamCardSpec(match.awayShortName, curCardsA, expRemCA, projCA, "AWAY_CARDS")
+            ).forEach { spec ->
+                listOf(1.5, 2.5, 3.5).forEach { line ->
+                    val needed = (ceil(line).toInt() - spec.cur).coerceAtLeast(0)
+                    if (needed == 0) return@forEach
+                    val pOver = negBinAtLeastK(spec.expRem, 0.16, needed).coerceIn(0.04, 0.93)
+                    val pUnder = (1.0 - pOver).coerceIn(0.04, 0.93)
+                    if (spec.proj >= line) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.CARDS,
+                                marketName = "Tarjetas ${spec.label}",
+                                selection = "Más de $line",
+                                modelProbability = pOver,
+                                fairOdds = 1.0 / pOver,
+                                confidence = cardsConf,
+                                methodology = "Modelo disciplinario individual por equipo",
+                                statisticalDrivers = listOf("Tarjetas ${spec.label}: ${spec.cur} actual • Proyección: ${formatRate(spec.proj)}"),
+                                mainRisks = cardRisks,
+                                correlationGroup = spec.grp,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = spec.proj,
+                            lineValue = line,
+                            direction = Direction.OVER
+                        )
+                    } else {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.CARDS,
+                                marketName = "Tarjetas ${spec.label}",
+                                selection = "Menos de $line",
+                                modelProbability = pUnder,
+                                fairOdds = 1.0 / pUnder,
+                                confidence = cardsConf,
+                                methodology = "Modelo disciplinario individual por equipo",
+                                statisticalDrivers = listOf("Tarjetas ${spec.label}: ${spec.cur} actual • Proyección: ${formatRate(spec.proj)}"),
+                                mainRisks = cardRisks,
+                                correlationGroup = spec.grp,
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = spec.proj,
+                            lineValue = line,
+                            direction = Direction.UNDER
+                        )
+                    }
+                }
+            }
+
+            if (!isLive || elapsed < 44.0) {
+                val rem1HCards = max(0.1, (rateCH90 + rateCA90) * 0.41 * (firstHalfRemaining / 90.0))
+                val proj1HCards = curCards + rem1HCards
+                listOf(1.5, 2.5).forEach { line ->
+                    val needed = (ceil(line).toInt() - curCards).coerceAtLeast(0)
+                    if (needed == 0) return@forEach
+                    val pOver = negBinAtLeastK(rem1HCards, 0.16, needed).coerceIn(0.04, 0.92)
+                    val pUnder = (1.0 - pOver).coerceIn(0.04, 0.92)
+                    if (proj1HCards >= line) {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.CARDS,
+                                marketName = "Tarjetas 1er tiempo",
+                                selection = "Más de $line (1T)",
+                                modelProbability = pOver,
+                                fairOdds = 1.0 / pOver,
+                                confidence = cardsConf,
+                                methodology = "Modelo disciplinario segmentado 1er tiempo",
+                                statisticalDrivers = listOf("Tarjetas 1T actuales: $curCards • Proyección 1T: ${formatRate(proj1HCards)}"),
+                                mainRisks = cardRisks,
+                                correlationGroup = "CARDS_1H",
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = proj1HCards,
+                            lineValue = line,
+                            direction = Direction.OVER
+                        )
+                    } else {
+                        markets += enrichMarketFields(
+                            base = MarketAnalysis(
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = MarketCategory.CARDS,
+                                marketName = "Tarjetas 1er tiempo",
+                                selection = "Menos de $line (1T)",
+                                modelProbability = pUnder,
+                                fairOdds = 1.0 / pUnder,
+                                confidence = cardsConf,
+                                methodology = "Modelo disciplinario segmentado 1er tiempo",
+                                statisticalDrivers = listOf("Tarjetas 1T actuales: $curCards • Proyección 1T: ${formatRate(proj1HCards)}"),
+                                mainRisks = cardRisks,
+                                correlationGroup = "CARDS_1H",
+                                hasIndividualEvidence = true
+                            ),
+                            projectedValue = proj1HCards,
+                            lineValue = line,
+                            direction = Direction.UNDER
+                        )
+                    }
+                }
+            }
+        }
 
         return markets.sortedByDescending { it.modelProbability }
     }
 
     /**
-     * Detector estricto de Picks > 65% con valor contra cuotas reales >= 1.50:
-     * Nunca inventa cuotas. Ordenado de mayor a menor % de acierto.
+     * Selector inteligente de picks no correlacionados y con evidencia individual real.
+     * Permite 0, 1, 2, 3 o hasta [maxPicks] selecciones; NUNCA fuerza picks repetitivos por defecto.
+     */
+    fun selectSmartMatchPicks(
+        markets: List<MarketAnalysis>,
+        maxPicks: Int = 4
+    ): List<MarketAnalysis> {
+        val candidates = markets.filter {
+            it.hasIndividualEvidence &&
+                it.confidence != ConfidenceLevel.BAJA &&
+                isAboveMinHitRate(it.modelProbability) &&
+                it.modelProbability <= MAX_REASONABLE_MARKET_PROB &&
+                (it.realDecimalOdds == null || it.realDecimalOdds >= MIN_MARKET_ODDS) &&
+                it.selectionRankScore > 0.40
+        }
+
+        val bestByGroup = linkedMapOf<String, MarketAnalysis>()
+        for (c in candidates) {
+            val grp = c.correlationGroup.ifBlank { "${c.category}_${c.marketName}" }
+            val existing = bestByGroup[grp]
+            if (existing == null || c.selectionRankScore > existing.selectionRankScore) {
+                bestByGroup[grp] = c
+            }
+        }
+
+        val deduped = bestByGroup.values.sortedWith(
+            compareByDescending<MarketAnalysis> { it.selectionRankScore }
+                .thenByDescending { it.modelProbability }
+        )
+
+        val selected = mutableListOf<MarketAnalysis>()
+        val usedMacro = mutableSetOf<String>()
+
+        for (item in deduped) {
+            val grp = item.correlationGroup
+            val macro = when (grp) {
+                "HOME_OUTCOME", "AWAY_OUTCOME", "DRAW_OUTCOME" -> "MATCH_RESULT"
+                "GOALS_TOTAL", "GOALS_1H" -> "TOTAL_GOALS_FAMILY"
+                "CORNERS_TOTAL", "CORNERS_1H" -> "TOTAL_CORNERS_FAMILY"
+                "SHOTS_TOTAL", "SOT_TOTAL" -> "TOTAL_SHOTS_FAMILY"
+                "CARDS_TOTAL", "CARDS_1H" -> "TOTAL_CARDS_FAMILY"
+                else -> grp
+            }
+            if (macro.isNotEmpty() && !usedMacro.add(macro)) continue
+            selected += item
+            if (selected.size >= maxPicks) break
+        }
+
+        return selected.sortedWith(
+            compareByDescending<MarketAnalysis> { it.expectedValue ?: -1.0 }
+                .thenByDescending { it.modelProbability }
+        )
+    }
+
+    /**
+     * Detector estricto de Picks > 65% con valor contra cuotas reales >= 1.50.
+     * Nunca inventa cuotas ni incluye selecciones sin evidencia individual.
      */
     fun detectValueBets(match: MatchSnapshot, markets: List<MarketAnalysis>): List<ValueBetOpportunity> {
         val odds = match.odds ?: return emptyList()
@@ -841,19 +1800,28 @@ object StatisticalPredictionEngine {
         val compName = match.competition.name
         val results = mutableListOf<ValueBetOpportunity>()
 
-        fun evaluate(marketName: String, selection: String, realOdds: Double?, modelProb: Double, conf: ConfidenceLevel, methodology: String) {
-            if (realOdds == null || realOdds < MIN_MARKET_ODDS) return
+        fun evaluate(
+            marketName: String,
+            selection: String,
+            realOdds: Double?,
+            modelProb: Double,
+            conf: ConfidenceLevel,
+            methodology: String,
+            supportingStats: List<String>,
+            mainRisks: List<String>,
+            hasEvidence: Boolean
+        ) {
+            if (!hasEvidence || realOdds == null || realOdds < MIN_MARKET_ODDS) return
             if (!isAboveMinHitRate(modelProb) || conf == ConfidenceLevel.BAJA) return
             val implied = 1.0 / realOdds
             val diff = modelProb - implied
             val ev = (modelProb * realOdds) - 1.0
-            val uncertaintyPenalty = when (conf) {
+            val safetyMargin = when (conf) {
                 ConfidenceLevel.ALTA -> 0.03
                 ConfidenceLevel.MEDIA -> 0.05
                 ConfidenceLevel.BAJA -> 0.08
             }
-            val safetyMargin = diff - uncertaintyPenalty
-            val confirmed = ev > 0.03 && safetyMargin > 0.0 && conf != ConfidenceLevel.BAJA
+            val confirmed = ev >= MIN_VALUE_BET_EV && diff >= safetyMargin
             results += ValueBetOpportunity(
                 matchId = match.id,
                 matchTitle = matchTitle,
@@ -871,51 +1839,56 @@ object StatisticalPredictionEngine {
                 confidence = conf,
                 isConfirmedValueBet = confirmed,
                 statusLabel = if (confirmed) "VALUE BET CONFIRMADO" else "PICK > 65% SIN EV EXTRA",
-                methodology = methodology
+                methodology = methodology,
+                supportingStats = supportingStats,
+                mainRisks = mainRisks
             )
         }
 
-        val over25 = markets.firstOrNull { it.marketName == "Más/Menos goles" && it.selection == "Más de 2.5" }
-        val under25 = markets.firstOrNull { it.marketName == "Más/Menos goles" && it.selection == "Menos de 2.5" }
-        val home1 = markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(1)") }
-        val away2 = markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(2)") }
-        val corners95 = markets.firstOrNull { it.marketName == "Total de córners" && it.selection == "Más de 9.5" }
-        val bttsYes = markets.firstOrNull { it.marketName.startsWith("Ambos equipos marcan") && it.selection == "Sí" }
-        val bttsNo = markets.firstOrNull { it.marketName.startsWith("Ambos equipos marcan") && it.selection == "No" }
+        fun findMarket(prefix: String, sel: String): MarketAnalysis? =
+            markets.firstOrNull { it.marketName.startsWith(prefix) && it.selection == sel }
 
-        if (home1 != null) {
-            evaluate("Resultado 1X2", "${match.homeShortName} (1)", odds.homeWin, home1.modelProbability, home1.confidence, home1.methodology)
-        }
-        if (away2 != null) {
-            evaluate("Resultado 1X2", "${match.awayShortName} (2)", odds.awayWin, away2.modelProbability, away2.confidence, away2.methodology)
-        }
-        if (over25 != null) {
-            evaluate("Más/Menos 2.5 Goles", "Más de 2.5", odds.over25, over25.modelProbability, over25.confidence, over25.methodology)
-        }
-        if (under25 != null) {
-            evaluate("Más/Menos 2.5 Goles", "Menos de 2.5", odds.under25, under25.modelProbability, under25.confidence, under25.methodology)
-        } else if (over25 != null) {
-            evaluate("Más/Menos 2.5 Goles", "Menos de 2.5", odds.under25, 1.0 - over25.modelProbability, over25.confidence, over25.methodology)
-        }
-        if (bttsYes != null) {
-            evaluate("Ambos Marcan", "Sí", odds.bttsYes, bttsYes.modelProbability, bttsYes.confidence, bttsYes.methodology)
-        }
-        if (bttsNo != null) {
-            evaluate("Ambos Marcan", "No", odds.bttsNo, bttsNo.modelProbability, bttsNo.confidence, bttsNo.methodology)
-        }
-        if (corners95 != null) {
-            evaluate("Córners 9.5", "Más de 9.5", odds.cornersOver95, corners95.modelProbability, corners95.confidence, corners95.methodology)
+        val candidates = listOf(
+            Triple(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(1)") }, "Resultado 1X2", "${match.homeShortName} (1)" to odds.homeWin),
+            Triple(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(X)") }, "Resultado 1X2", "Empate (X)" to odds.draw),
+            Triple(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(2)") }, "Resultado 1X2", "${match.awayShortName} (2)" to odds.awayWin),
+            Triple(findMarket("Más/Menos goles", "Más de 1.5"), "Más/Menos 1.5 Goles", "Más de 1.5" to odds.over15),
+            Triple(findMarket("Más/Menos goles", "Menos de 1.5"), "Más/Menos 1.5 Goles", "Menos de 1.5" to odds.under15),
+            Triple(findMarket("Más/Menos goles", "Más de 2.5"), "Más/Menos 2.5 Goles", "Más de 2.5" to odds.over25),
+            Triple(findMarket("Más/Menos goles", "Menos de 2.5"), "Más/Menos 2.5 Goles", "Menos de 2.5" to odds.under25),
+            Triple(findMarket("Más/Menos goles", "Más de 3.5"), "Más/Menos 3.5 Goles", "Más de 3.5" to odds.over35),
+            Triple(findMarket("Más/Menos goles", "Menos de 3.5"), "Más/Menos 3.5 Goles", "Menos de 3.5" to odds.under35),
+            Triple(findMarket("Ambos equipos marcan", "Sí"), "Ambos Marcan", "Sí" to odds.bttsYes),
+            Triple(findMarket("Ambos equipos marcan", "No"), "Ambos Marcan", "No" to odds.bttsNo),
+            Triple(findMarket("Total de córners", "Más de 9.5"), "Córners 9.5", "Más de 9.5" to odds.cornersOver95),
+            Triple(findMarket("Total de córners", "Menos de 9.5"), "Córners 9.5", "Menos de 9.5" to odds.cornersUnder95)
+        )
+
+        candidates.forEach { (market, label, selAndOdds) ->
+            if (market != null) {
+                evaluate(
+                    marketName = label,
+                    selection = selAndOdds.first,
+                    realOdds = selAndOdds.second,
+                    modelProb = market.modelProbability,
+                    conf = market.confidence,
+                    methodology = market.methodology,
+                    supportingStats = market.statisticalDrivers,
+                    mainRisks = market.mainRisks,
+                    hasEvidence = market.hasIndividualEvidence
+                )
+            }
         }
 
         return results.sortedWith(
-            compareByDescending<ValueBetOpportunity> { it.modelProbability }
+            compareByDescending<ValueBetOpportunity> { it.isConfirmedValueBet }
                 .thenByDescending { it.expectedValue }
+                .thenByDescending { it.modelProbability }
         )
     }
 
     /**
      * Radar de cambios de ritmo basado exclusivamente en deltas reales de ventanas de 5, 10 y 15 minutos.
-     * No genera alertas sin respaldo estadístico real.
      */
     fun detectMomentumAlerts(
         match: MatchSnapshot,
@@ -1075,7 +2048,7 @@ object StatisticalPredictionEngine {
             0.6 to 0.8,
             0.8 to 1.01
         )
-        val buckets = bucketRanges.mapIndexed { idx, (low, high) ->
+        val buckets = bucketRanges.map { (low, high) ->
             val inBucket = settled.filter { it.modelProbability >= low && it.modelProbability < high }
             val label = "${(low * 100).toInt()}-${min(100, (high * 100).toInt())}%"
             val actual = if (inBucket.isNotEmpty()) {
@@ -1106,62 +2079,206 @@ object StatisticalPredictionEngine {
 
     // --- FUNCIONES MATEMÁTICAS AUXILIARES ---
 
+    private enum class Direction { OVER, UNDER, OUTCOME }
+
+    private fun enrichMarketFields(
+        base: MarketAnalysis,
+        projectedValue: Double,
+        lineValue: Double?,
+        direction: Direction
+    ): MarketAnalysis {
+        val realOdds = base.realDecimalOdds
+        val implied = if (realOdds != null && realOdds > 1.0) 1.0 / realOdds else null
+        val ev = if (realOdds != null && realOdds > 1.0) (base.modelProbability * realOdds) - 1.0 else null
+        val edgePts = if (implied != null) (base.modelProbability - implied) * 100.0 else null
+
+        val coherenceBonus = if (lineValue != null) {
+            when (direction) {
+                Direction.OVER -> {
+                    val margin = projectedValue - lineValue
+                    when {
+                        margin >= 0.35 -> 0.08
+                        margin >= 0.0 -> 0.03
+                        else -> -0.25
+                    }
+                }
+                Direction.UNDER -> {
+                    val margin = lineValue - projectedValue
+                    when {
+                        margin >= 0.35 -> 0.08
+                        margin >= 0.0 -> 0.03
+                        else -> -0.25
+                    }
+                }
+                Direction.OUTCOME -> 0.0
+            }
+        } else 0.0
+
+        val sweetSpot = when {
+            base.modelProbability in 0.67..0.82 -> 0.05
+            base.modelProbability > 0.86 && realOdds == null -> -0.07
+            else -> 0.0
+        }
+
+        val evBonus = if (ev != null && realOdds != null && realOdds >= MIN_MARKET_ODDS && ev >= MIN_VALUE_BET_EV) {
+            min(0.28, 0.14 + ev * 0.5)
+        } else 0.0
+        val confBonus = when (base.confidence) {
+            ConfidenceLevel.ALTA -> 0.04
+            ConfidenceLevel.MEDIA -> 0.0
+            ConfidenceLevel.BAJA -> -0.35
+        }
+        val evidencePenalty = if (!base.hasIndividualEvidence) -1.0 else 0.0
+
+        return base.copy(
+            impliedProbability = implied,
+            expectedValue = ev,
+            edgePointsPct = edgePts,
+            selectionRankScore = base.modelProbability * 0.72 + coherenceBonus + sweetSpot + evBonus + confBonus + evidencePenalty
+        )
+    }
+
+    private fun buildGoalTeamExpectation(
+        teamHist: TeamHistoricalProfile?,
+        oppHist: TeamHistoricalProfile?,
+        isHomeTeam: Boolean,
+        recordSelf: SeasonRecord?,
+        recordOpp: SeasonRecord?
+    ): Double? {
+        if (teamHist != null && teamHist.sampleSize > 0) {
+            val overallFor = teamHist.avgGoalsFor
+            val recentFor = teamHist.last5AvgGoalsFor ?: overallFor
+            val venueFor = if (isHomeTeam) {
+                teamHist.homeAvgGoalsFor ?: overallFor
+            } else {
+                teamHist.awayAvgGoalsFor ?: overallFor
+            }
+            val rawAttack = 0.35 * overallFor + 0.30 * recentFor + 0.35 * venueFor
+
+            if (oppHist != null && oppHist.sampleSize > 0) {
+                val oppOverallAg = oppHist.avgGoalsAgainst
+                val oppRecentAg = oppHist.last5AvgGoalsAgainst ?: oppOverallAg
+                val oppVenueAg = if (isHomeTeam) {
+                    oppHist.awayAvgGoalsAgainst ?: oppOverallAg
+                } else {
+                    oppHist.homeAvgGoalsAgainst ?: oppOverallAg
+                }
+                val oppConceded = 0.35 * oppOverallAg + 0.30 * oppRecentAg + 0.35 * oppVenueAg
+                return (0.56 * rawAttack + 0.44 * oppConceded).coerceIn(0.25, 4.2)
+            }
+            return rawAttack.coerceIn(0.25, 4.2)
+        }
+
+        if (recordSelf != null && recordOpp != null) {
+            val gSelf = max(1, recordSelf.wins + recordSelf.draws + recordSelf.losses).toDouble()
+            val gOpp = max(1, recordOpp.wins + recordOpp.draws + recordOpp.losses).toDouble()
+            val ppgSelf = (recordSelf.wins * 3 + recordSelf.draws) / gSelf
+            val ppgOpp = (recordOpp.wins * 3 + recordOpp.draws) / gOpp
+            val venueBoost = if (isHomeTeam) 0.14 else -0.10
+            return (1.22 + (ppgSelf - 1.35) * 0.42 + (1.35 - ppgOpp) * 0.26 + venueBoost).coerceIn(0.45, 3.2)
+        }
+
+        return null
+    }
+
+    private fun computeDixonColes1x2(
+        curH: Int,
+        curA: Int,
+        lambdaH: Double,
+        lambdaA: Double,
+        rho: Double = -0.09
+    ): Triple<Double, Double, Double> {
+        val lH = max(0.02, lambdaH)
+        val lA = max(0.02, lambdaA)
+        var pHome = 0.0
+        var pDraw = 0.0
+        var pAway = 0.0
+        for (i in 0..8) {
+            for (j in 0..8) {
+                var tau = 1.0
+                if (curH == 0 && curA == 0) {
+                    tau = when {
+                        i == 0 && j == 0 -> max(0.1, 1.0 - lH * lA * rho)
+                        i == 0 && j == 1 -> max(0.1, 1.0 + lH * rho)
+                        i == 1 && j == 0 -> max(0.1, 1.0 + lA * rho)
+                        i == 1 && j == 1 -> max(0.1, 1.0 - rho)
+                        else -> 1.0
+                    }
+                }
+                val joint = poissonPmf(lH, i) * poissonPmf(lA, j) * tau
+                val fh = curH + i
+                val fa = curA + j
+                when {
+                    fh > fa -> pHome += joint
+                    fh == fa -> pDraw += joint
+                    else -> pAway += joint
+                }
+            }
+        }
+        val total = max(1e-8, pHome + pDraw + pAway)
+        return Triple(pHome / total, pDraw / total, pAway / total)
+    }
+
     private fun poissonAtLeastOne(lambdaPerMin: Double, minutes: Double): Double {
         val mu = (lambdaPerMin * minutes).coerceAtLeast(0.0)
         return 1.0 - exp(-mu)
     }
 
-    private fun poissonAtLeastK(mean: Double, k: Int): Double {
-        if (k <= 0) return 1.0
-        val mu = mean.coerceAtLeast(0.001)
-        var cdf = 0.0
-        var term = exp(-mu)
-        for (i in 0 until k) {
-            cdf += term
-            term *= mu / (i + 1).toDouble()
+    private fun logGamma(z: Double): Double {
+        val p = doubleArrayOf(
+            0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313,
+            -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6,
+            1.5056327351493116e-7
+        )
+        if (z < 0.5) {
+            return ln(PI) - ln(sin(PI * z)) - logGamma(1.0 - z)
         }
-        return (1.0 - cdf).coerceIn(0.0, 1.0)
+        val zm = z - 1.0
+        var x = p[0]
+        for (i in 1 until 9) {
+            x += p[i] / (zm + i)
+        }
+        val t = zm + 7.5
+        return 0.5 * ln(2.0 * PI) + (zm + 0.5) * ln(t) - t + ln(x)
     }
 
-    private fun compute1x2Probabilities(
-        currentHomeGoals: Int,
-        currentAwayGoals: Int,
-        lambdaRemHome: Double,
-        lambdaRemAway: Double
-    ): Triple<Double, Double, Double> {
-        val maxG = 7
-        val pHome = DoubleArray(maxG + 1)
-        val pAway = DoubleArray(maxG + 1)
-        for (i in 0..maxG) {
-            pHome[i] = poissonPmf(lambdaRemHome.coerceAtLeast(0.01), i)
-            pAway[i] = poissonPmf(lambdaRemAway.coerceAtLeast(0.01), i)
+    private fun logFactorial(n: Int): Double {
+        if (n <= 1) return 0.0
+        var s = 0.0
+        for (i in 2..n) s += ln(i.toDouble())
+        return s
+    }
+
+    private fun poissonAtLeastK(mean: Double, kMin: Int): Double {
+        if (kMin <= 0) return 1.0
+        if (mean <= 0.0) return 0.0
+        var sumLess = 0.0
+        for (k in 0 until kMin) {
+            sumLess += poissonPmf(mean, k)
         }
-        var win = 0.0
-        var draw = 0.0
-        var loss = 0.0
-        for (hg in 0..maxG) {
-            for (ag in 0..maxG) {
-                val p = pHome[hg] * pAway[ag]
-                val finalH = currentHomeGoals + hg
-                val finalA = currentAwayGoals + ag
-                when {
-                    finalH > finalA -> win += p
-                    finalH == finalA -> draw += p
-                    else -> loss += p
-                }
-            }
+        return (1.0 - sumLess).coerceIn(0.0, 1.0)
+    }
+
+    private fun negBinAtLeastK(mean: Double, dispersion: Double, kMin: Int): Double {
+        if (kMin <= 0) return 1.0
+        if (mean <= 0.0) return 0.0
+        if (dispersion <= 0.005) return poissonAtLeastK(mean, kMin)
+
+        val r = 1.0 / dispersion
+        val p = r / (r + mean)
+        var sumLess = 0.0
+        for (k in 0 until kMin) {
+            val logPmf = logGamma(k + r) - logGamma(r) - logFactorial(k) +
+                r * ln(p) + k * ln(1.0 - p)
+            sumLess += exp(logPmf)
         }
-        val total = (win + draw + loss).coerceAtLeast(1e-9)
-        return Triple(win / total, draw / total, loss / total)
+        return (1.0 - sumLess).coerceIn(0.0, 1.0)
     }
 
     private fun poissonPmf(mu: Double, k: Int): Double {
-        var logFactorial = 0.0
-        for (i in 2..k) logFactorial += ln(i.toDouble())
-        return exp(k * ln(mu) - mu - logFactorial)
+        if (mu <= 0.0) return if (k == 0) 1.0 else 0.0
+        return exp(k * ln(mu) - mu - logFactorial(k))
     }
-
-    private fun sigmoid(z: Double): Double = 1.0 / (1.0 + exp(-z))
 
     private fun shareFromStats(homeVal: Double, awayVal: Double): Double {
         val total = homeVal + awayVal
@@ -1179,14 +2296,9 @@ object StatisticalPredictionEngine {
         hasRichStats: Boolean,
         signalStrength: Double
     ): ConfidenceLevel {
-        val score = (if (elapsedMin >= 30.0) 2 else if (elapsedMin >= 15.0) 1 else 0) +
-            (if (hasRichStats) 1 else 0) +
-            (if (signalStrength >= 0.35) 1 else 0)
-        return when {
-            score >= 3 -> ConfidenceLevel.ALTA
-            score >= 2 -> ConfidenceLevel.MEDIA
-            else -> ConfidenceLevel.BAJA
-        }
+        if (hasRichStats && elapsedMin >= 20.0 && signalStrength >= 0.25) return ConfidenceLevel.ALTA
+        if (hasRichStats || elapsedMin >= 10.0) return ConfidenceLevel.MEDIA
+        return ConfidenceLevel.BAJA
     }
 
     private data class SnapshotDelta(

@@ -480,12 +480,18 @@ data class EspnEventDto(
 data class EspnCompetitionDto(
     val status: EspnStatusDto? = null,
     val competitors: List<EspnCompetitorDto>? = null,
-    val notes: List<EspnNoteDto>? = null
+    val notes: List<EspnNoteDto>? = null,
+    val venue: EspnVenueDto? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class EspnNoteDto(
     val headline: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnVenueDto(
+    val fullName: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -507,7 +513,22 @@ data class EspnCompetitorDto(
     val homeAway: String? = null,
     val score: FlexibleScalar? = null,
     val team: EspnTeamDto? = null,
-    val statistics: List<EspnStatItemDto>? = null
+    val statistics: List<EspnStatItemDto>? = null,
+    val records: List<EspnRecordDto>? = null,
+    val linescores: List<EspnLinescoreDto>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnRecordDto(
+    val name: String? = null,
+    val type: String? = null,
+    val summary: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnLinescoreDto(
+    val value: FlexibleScalar? = null,
+    val period: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -529,17 +550,41 @@ data class EspnStatItemDto(
 data class EspnSummaryDto(
     val boxscore: EspnBoxscoreDto? = null,
     val keyEvents: List<EspnKeyEventDto>? = null,
-    val gameInfo: EspnGameInfoDto? = null
+    val gameInfo: EspnGameInfoDto? = null,
+    val injuries: List<EspnTeamInjuriesDto>? = null,
+    val headToHeadGames: List<EspnH2HGroupDto>? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class EspnGameInfoDto(
-    val officials: List<EspnOfficialDto>? = null
+    val officials: List<EspnOfficialDto>? = null,
+    val venue: EspnVenueDto? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class EspnOfficialDto(
     val displayName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnTeamInjuriesDto(
+    val team: EspnTeamDto? = null,
+    val injuries: List<EspnInjuryEntryDto>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnInjuryEntryDto(
+    val status: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnH2HGroupDto(
+    val events: List<EspnH2HEventDto>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnH2HEventDto(
+    val score: String? = null
 )
 
 @JsonClass(generateAdapter = true)

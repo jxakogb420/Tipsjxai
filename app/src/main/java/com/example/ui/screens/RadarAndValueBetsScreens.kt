@@ -383,7 +383,7 @@ fun ValueBetsScreen(
             if (confirmed.isEmpty()) {
                 item {
                     Text(
-                        text = "SIN VALUE BET DETECTADO",
+                        text = "NO HAY PICKS CON VALOR MATEMÁTICO CONFIRMADO",
                         style = MaterialTheme.typography.titleMedium,
                         color = AmberAlert
                     )
