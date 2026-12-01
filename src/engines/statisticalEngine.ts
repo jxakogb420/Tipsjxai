@@ -624,11 +624,17 @@ export function analyzeMarkets(
     const projHomeGoals = hg + expRemH;
     const projAwayGoals = ag + expRemA;
 
+    const minHistSample =
+      homeHistory != null && awayHistory != null
+        ? Math.min(homeHistory.sampleSize, awayHistory.sampleSize)
+        : 0;
     const goalConf: ConfidenceLevel =
       (isLive && elapsed >= 18 && (hXg != null || hSot != null)) ||
-      (homeHistory != null && awayHistory != null && homeHistory.sampleSize >= 5 && awayHistory.sampleSize >= 5)
+      minHistSample >= 5
         ? 'Alta'
-        : (isLive && elapsed >= 10 && hasLiveGoalSignal) || (match.homeRecord != null && match.awayRecord != null)
+        : (isLive && elapsed >= 10 && hasLiveGoalSignal) ||
+            (match.homeRecord != null && match.awayRecord != null) ||
+            minHistSample >= 2
           ? 'Media'
           : 'Baja';
 
@@ -1070,9 +1076,12 @@ export function analyzeMarkets(
       )
     );
 
+    const sparseCupSample = !isLive && minHistSample > 0 && minHistSample < 5;
+    const bookieFavorsAway = (match.odds?.awayWin ?? 99) < 1.85;
+    const bookieFavorsHome = (match.odds?.homeWin ?? 99) < 1.85;
     const pDnbHome = clamp(pHome / Math.max(1e-6, pHome + pAway), 0.04, 0.94);
     const pDnbAway = clamp(pAway / Math.max(1e-6, pHome + pAway), 0.04, 0.94);
-    if (pHome - pAway >= 0.08) {
+    if (pHome - pAway >= 0.08 && !(sparseCupSample && bookieFavorsAway)) {
       markets.push(
         enrichMarketFields(
           {
@@ -1097,7 +1106,7 @@ export function analyzeMarkets(
         )
       );
     }
-    if (pAway - pHome >= 0.08) {
+    if (pAway - pHome >= 0.08 && !(sparseCupSample && bookieFavorsHome)) {
       markets.push(
         enrichMarketFields(
           {
@@ -1126,7 +1135,7 @@ export function analyzeMarkets(
     // Only emit Double Chance when actual dominance differential exists (prevents generic 1X on even teams)
     const p1X = clamp(pHome + pDraw, 0.05, 0.94);
     const pX2 = clamp(pDraw + pAway, 0.05, 0.94);
-    if (pHome - pAway >= 0.14) {
+    if (pHome - pAway >= 0.14 && !(sparseCupSample && bookieFavorsAway)) {
       markets.push(
         enrichMarketFields(
           {
@@ -1151,7 +1160,7 @@ export function analyzeMarkets(
         )
       );
     }
-    if (pAway - pHome >= 0.14) {
+    if (pAway - pHome >= 0.14 && !(sparseCupSample && bookieFavorsHome)) {
       markets.push(
         enrichMarketFields(
           {
@@ -1222,7 +1231,7 @@ export function analyzeMarkets(
     const cornerConf: ConfidenceLevel =
       (hasLiveCorners && elapsed >= 20) || (hasHistCorners && !isLive)
         ? 'Alta'
-        : hasLiveCorners && elapsed >= 10
+        : (hasLiveCorners && elapsed >= 10) || hasHistCorners
           ? 'Media'
           : 'Baja';
 
@@ -1476,7 +1485,7 @@ export function analyzeMarkets(
     const shotsConf: ConfidenceLevel =
       (hasLiveShots && elapsed >= 16) || (hasHistShots && !isLive)
         ? 'Alta'
-        : hasLiveShots && elapsed >= 8
+        : (hasLiveShots && elapsed >= 8) || hasHistShots
           ? 'Media'
           : 'Baja';
     const shotDrivers = [
@@ -1639,7 +1648,7 @@ export function analyzeMarkets(
     const sotConf: ConfidenceLevel =
       (hasLiveSot && elapsed >= 16) || (hasHistSot && !isLive)
         ? 'Alta'
-        : hasLiveSot && elapsed >= 8
+        : (hasLiveSot && elapsed >= 8) || hasHistSot
           ? 'Media'
           : 'Baja';
 
@@ -1828,7 +1837,7 @@ export function analyzeMarkets(
     const cardsConf: ConfidenceLevel =
       (hasLiveCardStats && elapsed >= 20) || (hasHistCardStats && !isLive)
         ? 'Alta'
-        : hasLiveCardStats
+        : hasLiveCardStats || hasHistCardStats
           ? 'Media'
           : 'Baja';
 

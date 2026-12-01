@@ -33,6 +33,12 @@ interface EspnSoccerService {
         @Path("league") leagueSlug: String,
         @Path("teamId") teamId: String
     ): Response<EspnTeamScheduleDto>
+
+    @GET("apis/site/v2/sports/soccer/{league}/teams/{teamId}")
+    suspend fun getTeamDetail(
+        @Path("league") leagueSlug: String,
+        @Path("teamId") teamId: String
+    ): Response<EspnTeamDetailResponseDto>
 }
 
 interface ApiFootballService {

@@ -174,7 +174,10 @@ class RadarMainViewModel(
                 val raw = StatisticalPredictionEngine.analyzeMarkets(m, pair?.first, pair?.second)
                 StatisticalPredictionEngine.selectSmartMatchPicks(raw, maxPicks = 4)
             }
-            .sortedByDescending { it.modelProbability }
+            .sortedWith(
+                compareByDescending<MarketAnalysis> { it.modelProbability }
+                    .thenByDescending { it.expectedValue ?: -1.0 }
+            )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val allValueBets: StateFlow<List<ValueBetOpportunity>> = combine(
@@ -339,7 +342,7 @@ class RadarMainViewModel(
             )
             val currentMatches = allMatches.value
             if (currentMatches.isNotEmpty()) {
-                val preloaded = sportsRepository.preloadHistoriesForMatches(currentMatches, maxMatches = 16)
+                val preloaded = sportsRepository.preloadHistoriesForMatches(currentMatches, maxMatches = 30)
                 if (preloaded.isNotEmpty()) {
                     _historiesByMatchId.update { it + preloaded }
                 }
@@ -403,10 +406,10 @@ class RadarMainViewModel(
             val fresh = sportsRepository.fetchMatchDetail(matchId) ?: initial
             if (fresh != null) {
                 val homeHist = sportsRepository.fetchTeamHistory(
-                    fresh.competition, fresh.homeTeamId, fresh.homeTeamName, 10
+                    fresh.competition, fresh.homeTeamId, fresh.homeTeamName, 10, enrichBoxscores = true
                 ) ?: cachedPair?.first
                 val awayHist = sportsRepository.fetchTeamHistory(
-                    fresh.competition, fresh.awayTeamId, fresh.awayTeamName, 10
+                    fresh.competition, fresh.awayTeamId, fresh.awayTeamName, 10, enrichBoxscores = true
                 ) ?: cachedPair?.second
                 _historiesByMatchId.update { it + (fresh.id to (homeHist to awayHist)) }
                 recomputeDetail(fresh, homeHist, awayHist)
@@ -496,8 +499,12 @@ class RadarMainViewModel(
         val match = allMatches.value.firstOrNull { it.id == matchId } ?: return
         _isLoadingHistory.value = true
         viewModelScope.launch {
-            val h = sportsRepository.fetchTeamHistory(match.competition, match.homeTeamId, match.homeTeamName, sampleSize)
-            val a = sportsRepository.fetchTeamHistory(match.competition, match.awayTeamId, match.awayTeamName, sampleSize)
+            val h = sportsRepository.fetchTeamHistory(
+                match.competition, match.homeTeamId, match.homeTeamName, sampleSize, enrichBoxscores = true
+            )
+            val a = sportsRepository.fetchTeamHistory(
+                match.competition, match.awayTeamId, match.awayTeamName, sampleSize, enrichBoxscores = true
+            )
             _historyPair.value = h to a
             _isLoadingHistory.value = false
         }

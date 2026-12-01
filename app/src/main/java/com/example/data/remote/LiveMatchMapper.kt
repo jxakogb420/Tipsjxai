@@ -453,6 +453,7 @@ object LiveMatchMapper {
             val htHome = if (hideScores) null else homeObj.linescores?.firstOrNull { it.period == 1 }?.value?.asInt()
             val htAway = if (hideScores) null else awayObj.linescores?.firstOrNull { it.period == 1 }?.value?.asInt()
             val venueName = compObj.venue?.fullName?.trim()?.takeIf { it.isNotEmpty() }
+            val sbOdds = parseEspnPickcenterOdds(compObj.odds, nowMs)
 
             MatchSnapshot(
                 id = "espn_${comp.id}_$evId",
@@ -481,7 +482,7 @@ object LiveMatchMapper {
                 statsAway = statsAway,
                 events = emptyList(),
                 timeline = emptyList(),
-                odds = null,
+                odds = sbOdds,
                 lastUpdatedMs = nowMs,
                 dataSource = DataProviderSource.ESPN_LIVE,
                 missingMetrics = buildMissingMetricsList(statsHome, statsAway, matchStatus),
@@ -560,12 +561,17 @@ object LiveMatchMapper {
             match.headToHeadSummary
         }
 
+        val espnOdds = match.odds
+            ?: parseEspnPickcenterOdds(summary.pickcenter)
+            ?: parseEspnPickcenterOdds(summary.odds)
+
         return match.copy(
             statsHome = homeStats,
             statsAway = awayStats,
             halfTimeHomeScore = htHome,
             halfTimeAwayScore = htAway,
             events = eventsList,
+            odds = espnOdds,
             lastUpdatedMs = System.currentTimeMillis(),
             missingMetrics = buildMissingMetricsList(homeStats, awayStats, match.status),
             referee = refereeInfo,
@@ -600,14 +606,123 @@ object LiveMatchMapper {
         return grouped.values.sortedWith(compareByDescending<PlayerDisciplineStat> { it.redCards }.thenByDescending { it.yellowCards })
     }
 
-    fun mapEspnTeamScheduleToProfile(
+    fun parseOddsScalarToDecimal(raw: FlexibleScalar?): Double? {
+        val text = raw?.asText()?.uppercase(Locale.US) ?: return null
+        if (text == "EVEN" || text == "EV") return 2.0
+        if ("/" in text) {
+            val parts = text.split("/")
+            val num = parts.getOrNull(0)?.trim()?.toDoubleOrNull()
+            val den = parts.getOrNull(1)?.trim()?.toDoubleOrNull()
+            if (num != null && den != null && den > 0.0) {
+                return ((1.0 + num / den) * 100.0).toLong() / 100.0
+            }
+        }
+        val numeric = text.removePrefix("+").toDoubleOrNull() ?: return null
+        if (numeric == 0.0) return null
+        return when {
+            numeric >= 100.0 -> ((1.0 + numeric / 100.0) * 100.0).toLong() / 100.0
+            numeric <= -100.0 -> ((1.0 + 100.0 / abs(numeric)) * 100.0).toLong() / 100.0
+            numeric > 1.01 && numeric < 50.0 -> (numeric * 100.0).toLong() / 100.0
+            else -> null
+        }
+    }
+
+    fun parseEspnPickcenterOdds(
+        entries: List<EspnPickcenterItemDto>?,
+        nowMs: Long = System.currentTimeMillis()
+    ): BookmakerOdds? {
+        if (entries.isNullOrEmpty()) return null
+        fun parseLineNum(rawLine: String?): Double? {
+            if (rawLine.isNullOrBlank()) return null
+            return Regex("(\\d+(?:\\.\\d+)?)").find(rawLine)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        }
+
+        for (p in entries) {
+            val homeWin = parseOddsScalarToDecimal(p.homeTeamOdds?.moneyLine)
+                ?: parseOddsScalarToDecimal(p.moneyline?.home?.close?.odds)
+                ?: parseOddsScalarToDecimal(p.moneyline?.home?.open?.odds)
+            val awayWin = parseOddsScalarToDecimal(p.awayTeamOdds?.moneyLine)
+                ?: parseOddsScalarToDecimal(p.moneyline?.away?.close?.odds)
+                ?: parseOddsScalarToDecimal(p.moneyline?.away?.open?.odds)
+            val draw = parseOddsScalarToDecimal(p.drawOdds?.moneyLine)
+                ?: parseOddsScalarToDecimal(p.moneyline?.draw?.close?.odds)
+                ?: parseOddsScalarToDecimal(p.moneyline?.draw?.open?.odds)
+
+            var over15: Double? = null
+            var under15: Double? = null
+            var over25: Double? = null
+            var under25: Double? = null
+            var over35: Double? = null
+            var under35: Double? = null
+
+            fun assignTotal(lineVal: Double?, ov: Double?, un: Double?) {
+                if (lineVal == null) return
+                when {
+                    abs(lineVal - 1.5) < 0.05 -> {
+                        if (ov != null && over15 == null) over15 = ov
+                        if (un != null && under15 == null) under15 = un
+                    }
+                    abs(lineVal - 2.5) < 0.05 -> {
+                        if (ov != null && over25 == null) over25 = ov
+                        if (un != null && under25 == null) under25 = un
+                    }
+                    abs(lineVal - 3.5) < 0.05 -> {
+                        if (ov != null && over35 == null) over35 = ov
+                        if (un != null && under35 == null) under35 = un
+                    }
+                }
+            }
+
+            assignTotal(
+                p.overUnder ?: parseLineNum(p.total?.over?.close?.line?.asText()),
+                parseOddsScalarToDecimal(p.overOdds) ?: parseOddsScalarToDecimal(p.total?.over?.close?.odds),
+                parseOddsScalarToDecimal(p.underOdds) ?: parseOddsScalarToDecimal(p.total?.under?.close?.odds)
+            )
+            assignTotal(
+                parseLineNum(p.total?.over?.open?.line?.asText())
+                    ?: parseLineNum(p.total?.under?.open?.line?.asText()),
+                parseOddsScalarToDecimal(p.total?.over?.open?.odds),
+                parseOddsScalarToDecimal(p.total?.under?.open?.odds)
+            )
+
+            if (homeWin != null || draw != null || awayWin != null ||
+                over25 != null || under25 != null || over15 != null || over35 != null
+            ) {
+                val provName = p.provider?.name?.trim()?.takeIf { it.isNotEmpty() } ?: "DraftKings"
+                return BookmakerOdds(
+                    bookmakerName = provName,
+                    sourceName = "ESPN Pickcenter ($provName)",
+                    updatedAtEpochMs = nowMs,
+                    homeWin = homeWin,
+                    draw = draw,
+                    awayWin = awayWin,
+                    over15 = over15,
+                    under15 = under15,
+                    over25 = over25,
+                    under25 = under25,
+                    over35 = over35,
+                    under35 = under35
+                )
+            }
+        }
+        return null
+    }
+
+    fun extractTeamBoxscoreById(summary: EspnSummaryDto): Map<String, TeamStats> {
+        val map = mutableMapOf<String, TeamStats>()
+        summary.boxscore?.teams.orEmpty().forEach { entry ->
+            val id = entry.team?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+            map[id] = parseEspnStatItems(entry.statistics)
+        }
+        return map
+    }
+
+    fun extractEspnScheduleEvents(
         schedule: EspnTeamScheduleDto,
-        competition: CompetitionInfo,
-        teamId: String,
-        teamName: String,
-        limit: Int
-    ): TeamHistoricalProfile? {
-        val completed = schedule.events.orEmpty().mapNotNull { ev ->
+        fallbackCompName: String,
+        teamId: String
+    ): List<HistoricalMatchSummary> {
+        return schedule.events.orEmpty().mapNotNull { ev ->
             val compObj = ev.competitions?.firstOrNull() ?: return@mapNotNull null
             if (compObj.status?.type?.completed != true) return@mapNotNull null
             val competitors = compObj.competitors.orEmpty()
@@ -617,11 +732,14 @@ object LiveMatchMapper {
             val oppComp = competitors.firstOrNull { it.team?.id != teamId } ?: return@mapNotNull null
             val selfScore = selfComp.score?.asInt() ?: return@mapNotNull null
             val oppScore = oppComp.score?.asInt() ?: return@mapNotNull null
+            val compLabel = ev.league?.abbreviation?.takeIf { it.isNotBlank() }
+                ?: ev.league?.shortName?.takeIf { it.isNotBlank() }
+                ?: fallbackCompName
 
             HistoricalMatchSummary(
                 matchId = ev.id.orEmpty(),
                 dateIso = ev.date.orEmpty().take(10),
-                competitionName = competition.shortName,
+                competitionName = compLabel,
                 opponentName = oppComp.team?.displayName ?: "Rival",
                 isHome = selfComp.homeAway == "home",
                 goalsFor = selfScore,
@@ -632,34 +750,66 @@ object LiveMatchMapper {
                 cardsFor = null
             )
         }
+    }
 
-        val recent = completed.takeLast(limit).reversed()
-        if (recent.isEmpty()) return null
-        val last5 = recent.take(5)
-        val homeMatches = recent.filter { it.isHome }
-        val awayMatches = recent.filter { !it.isHome }
+    fun buildHistoricalProfileFromSummaries(
+        teamId: String,
+        teamName: String,
+        recentSummaries: List<HistoricalMatchSummary>
+    ): TeamHistoricalProfile? {
+        if (recentSummaries.isEmpty()) return null
+        val last5 = recentSummaries.take(5)
+        val homeMatches = recentSummaries.filter { it.isHome }
+        val awayMatches = recentSummaries.filter { !it.isHome }
+
+        val cornersVals = recentSummaries.mapNotNull { it.cornersFor }
+        val shotsVals = recentSummaries.mapNotNull { it.shotsFor }
+        val sotVals = recentSummaries.mapNotNull { it.shotsOnTargetFor }
+        val cardsVals = recentSummaries.mapNotNull { it.cardsFor }
+
+        val avgCorners = if (cornersVals.size >= 2) cornersVals.average() else null
+        val avgShots = if (shotsVals.size >= 2) shotsVals.average() else null
+        val avgSot = if (sotVals.size >= 2) sotVals.average() else null
+        val avgCards = if (cardsVals.size >= 2) cardsVals.average() else null
 
         return TeamHistoricalProfile(
             teamId = teamId,
             teamName = teamName,
-            sampleSize = recent.size,
-            matches = recent,
-            avgGoalsFor = recent.map { it.goalsFor }.average(),
-            avgGoalsAgainst = recent.map { it.goalsAgainst }.average(),
+            sampleSize = recentSummaries.size,
+            matches = recentSummaries,
+            avgGoalsFor = recentSummaries.map { it.goalsFor }.average(),
+            avgGoalsAgainst = recentSummaries.map { it.goalsAgainst }.average(),
             last5AvgGoalsFor = if (last5.isNotEmpty()) last5.map { it.goalsFor }.average() else null,
             last5AvgGoalsAgainst = if (last5.isNotEmpty()) last5.map { it.goalsAgainst }.average() else null,
             homeAvgGoalsFor = if (homeMatches.isNotEmpty()) homeMatches.map { it.goalsFor }.average() else null,
             homeAvgGoalsAgainst = if (homeMatches.isNotEmpty()) homeMatches.map { it.goalsAgainst }.average() else null,
             awayAvgGoalsFor = if (awayMatches.isNotEmpty()) awayMatches.map { it.goalsFor }.average() else null,
             awayAvgGoalsAgainst = if (awayMatches.isNotEmpty()) awayMatches.map { it.goalsAgainst }.average() else null,
-            avgCorners = null,
+            avgCorners = avgCorners,
             avgCornersFirstHalf = null,
-            avgShots = null,
-            avgShotsOnTarget = null,
-            avgCards = null,
+            avgShots = avgShots,
+            avgShotsOnTarget = avgSot,
+            avgCards = avgCards,
             dataSource = DataProviderSource.ESPN_LIVE,
-            missingNote = "El endpoint de calendario histórico provee goles, forma reciente y localía/visita; córners/remates/tarjetas históricos por partido requieren API-Football o Sportmonks."
+            missingNote = if (avgCorners != null) {
+                "Promedios completos desde ${recentSummaries.size}P oficiales y estadísticas reales recientes (córners/remates/tarjetas)."
+            } else {
+                "El calendario histórico de ESPN provee goles, últimos 5/10 y localía/visita; abre la ficha del partido para cargar boxscores detallados."
+            }
         )
+    }
+
+    fun mapEspnTeamScheduleToProfile(
+        schedule: EspnTeamScheduleDto,
+        competition: CompetitionInfo,
+        teamId: String,
+        teamName: String,
+        limit: Int
+    ): TeamHistoricalProfile? {
+        val completed = extractEspnScheduleEvents(schedule, competition.shortName, teamId)
+            .sortedBy { it.dateIso }
+        val recent = completed.takeLast(limit).reversed()
+        return buildHistoricalProfileFromSummaries(teamId, teamName, recent)
     }
 
     private fun extractEspnRecord(records: List<EspnRecordDto>?): Pair<SeasonRecord, String>? {

@@ -430,6 +430,47 @@ class StatisticalEngineTest {
         }
     }
 
+    @Test
+    fun `sparse cup sample of 2 to 4 matches qualifies as MEDIA and yields smart picks`() {
+        val cup = CompetitionCatalog.byId("esp_cdr")!!
+        val match = makeMatch("cup_1", cup, MatchStatus.SCHEDULED, 0, "Real Betis", "Extremadura")
+        val hHist = hist("b", "Real Betis", avgGf = 2.4, avgGa = 0.7, last5Gf = 2.6, homeGf = 2.8, sampleSize = 10)
+        val aHist = hist("e", "Extremadura", avgGf = 0.7, avgGa = 2.5, last5Gf = 0.7, awayGf = 0.5, sampleSize = 3)
+
+        val analyzed = StatisticalPredictionEngine.analyzeMarkets(match, hHist, aHist)
+        val smart = StatisticalPredictionEngine.selectSmartMatchPicks(analyzed, 4)
+
+        assertTrue("Muestra escasa real (>= 2 partidos) en copa debe calificar como MEDIA y producir picks", smart.isNotEmpty())
+        assertTrue(smart.all { it.confidence != ConfidenceLevel.BAJA && it.modelProbability > 0.65 })
+    }
+
+    @Test
+    fun `espn pickcenter odds parser converts American moneyline and totals cleanly`() {
+        val dto = com.example.data.remote.EspnPickcenterItemDto(
+            provider = com.example.data.remote.EspnPickcenterProviderDto(name = "DraftKings"),
+            homeTeamOdds = com.example.data.remote.EspnTeamOddsSideDto(
+                moneyLine = com.example.data.remote.FlexibleScalar("-165")
+            ),
+            awayTeamOdds = com.example.data.remote.EspnTeamOddsSideDto(
+                moneyLine = com.example.data.remote.FlexibleScalar("+420")
+            ),
+            drawOdds = com.example.data.remote.EspnTeamOddsSideDto(
+                moneyLine = com.example.data.remote.FlexibleScalar("+310")
+            ),
+            overUnder = 2.5,
+            overOdds = com.example.data.remote.FlexibleScalar("-120"),
+            underOdds = com.example.data.remote.FlexibleScalar("+100")
+        )
+        val parsed = com.example.data.remote.LiveMatchMapper.parseEspnPickcenterOdds(listOf(dto))
+        assertNotNull(parsed)
+        assertEquals("DraftKings", parsed!!.bookmakerName)
+        assertEquals(1.60, parsed.homeWin!!, 0.02)
+        assertEquals(5.20, parsed.awayWin!!, 0.02)
+        assertEquals(4.10, parsed.draw!!, 0.02)
+        assertEquals(1.83, parsed.over25!!, 0.02)
+        assertEquals(2.00, parsed.under25!!, 0.02)
+    }
+
     private fun hist(
         id: String,
         name: String,
@@ -440,11 +481,12 @@ class StatisticalEngineTest {
         awayGf: Double = avgGf,
         avgCorners: Double? = null,
         avgShots: Double? = null,
-        avgSot: Double? = null
+        avgSot: Double? = null,
+        sampleSize: Int = 10
     ) = TeamHistoricalProfile(
         teamId = id,
         teamName = name,
-        sampleSize = 10,
+        sampleSize = sampleSize,
         matches = emptyList(),
         avgGoalsFor = avgGf,
         avgGoalsAgainst = avgGa,

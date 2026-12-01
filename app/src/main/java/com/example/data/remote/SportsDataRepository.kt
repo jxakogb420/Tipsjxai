@@ -50,6 +50,7 @@ class SportsDataRepository(
     private var lastOddsFetchEpochMs: Long = 0L
     private val oddsCache = mutableMapOf<String, BookmakerOdds>()
     private val teamHistoryCache = ConcurrentHashMap<String, Pair<Long, TeamHistoricalProfile?>>()
+    private val espnBoxscoreCache = ConcurrentHashMap<String, Pair<Long, Map<String, TeamStats>>>()
 
     private val _matches = MutableStateFlow<List<MatchSnapshot>>(emptyList())
     val matches: StateFlow<List<MatchSnapshot>> = _matches.asStateFlow()
@@ -171,7 +172,7 @@ class SportsDataRepository(
                             val needsSummary = withOdds.status == MatchStatus.LIVE ||
                                 withOdds.status == MatchStatus.HALFTIME ||
                                 withOdds.status == MatchStatus.FINISHED ||
-                                (withOdds.status == MatchStatus.SCHEDULED && idx < 18)
+                                (withOdds.status == MatchStatus.SCHEDULED && idx < 24)
                             when {
                                 !needsSummary -> withOdds
                                 withOdds.dataSource == DataProviderSource.ESPN_LIVE ->
@@ -207,6 +208,13 @@ class SportsDataRepository(
 
                 val updateTime = System.currentTimeMillis()
                 lastFetchEpochMs = updateTime
+                val hasPickcenterOdds = sorted.any { it.odds != null }
+                val resolvedOddsSource = when {
+                    currentDiag.oddsApiConfigured && hasPickcenterOdds -> "The Odds API v4 + ESPN Pickcenter"
+                    currentDiag.oddsApiConfigured -> "The Odds API v4 (activa)"
+                    hasPickcenterOdds -> "ESPN Pickcenter (cuotas reales en vivo)"
+                    else -> "SIN CUOTAS (sin proveedor disponible para esta fecha)"
+                }
 
                 if (anyNetworkSuccess) {
                     _matches.value = sorted
@@ -215,6 +223,8 @@ class SportsDataRepository(
                     _diagnostics.value = currentDiag.copy(
                         connectionStatus = if (rateLimited) ConnectionStatus.RATE_LIMITED else ConnectionStatus.CONNECTED,
                         primarySource = activeSrc,
+                        oddsSource = resolvedOddsSource,
+                        oddsApiConfigured = currentDiag.oddsApiConfigured || hasPickcenterOdds,
                         lastUpdatedMs = updateTime,
                         statusDetail = if (sorted.isEmpty()) {
                             "Conectado (${activeSrc.label}). Sin partidos programados en la fecha seleccionada."
@@ -271,33 +281,131 @@ class SportsDataRepository(
         buildTimePoints(dao.getSnapshotsOnce(matchId))
     }
 
+    private suspend fun fetchScheduleEventsForSlug(
+        leagueSlug: String,
+        teamId: String,
+        fallbackCompName: String
+    ): List<HistoricalMatchSummary> {
+        return try {
+            val response = NetworkClientFactory.espnService.getTeamSchedule(
+                leagueSlug = leagueSlug,
+                teamId = teamId
+            )
+            if (!response.isSuccessful) return emptyList()
+            val dto = response.body() ?: return emptyList()
+            LiveMatchMapper.extractEspnScheduleEvents(dto, fallbackCompName, teamId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun fetchPastMatchTeamBoxscore(
+        matchId: String,
+        teamId: String
+    ): TeamStats? {
+        if (matchId.isBlank() || teamId.isBlank()) return null
+        val now = System.currentTimeMillis()
+        val cached = espnBoxscoreCache[matchId]
+        if (cached != null && (now - cached.first) < TEAM_HISTORY_CACHE_TTL_MS) {
+            return cached.second[teamId]
+        }
+        return try {
+            val response = NetworkClientFactory.espnService.getMatchSummary(
+                leagueSlug = "all",
+                eventId = matchId
+            )
+            if (!response.isSuccessful) return null
+            val dto = response.body() ?: return null
+            val byTeam = LiveMatchMapper.extractTeamBoxscoreById(dto)
+            espnBoxscoreCache[matchId] = System.currentTimeMillis() to byTeam
+            byTeam[teamId]
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun fetchTeamHistory(
         competition: CompetitionInfo,
         teamId: String,
         teamName: String,
-        limit: Int = 10
+        limit: Int = 10,
+        enrichBoxscores: Boolean = false
     ): TeamHistoricalProfile? = withContext(Dispatchers.IO) {
         if (teamId.isBlank()) return@withContext null
-        val cacheKey = "${competition.espnSlug}:$teamId:$limit"
+        val cacheKey = "${competition.espnSlug}:$teamId:$limit:${if (enrichBoxscores) "full" else "lite"}"
         val now = System.currentTimeMillis()
         val cached = teamHistoryCache[cacheKey]
         if (cached != null && (now - cached.first) < TEAM_HISTORY_CACHE_TTL_MS) {
             return@withContext cached.second
         }
         try {
-            val response = NetworkClientFactory.espnService.getTeamSchedule(
-                leagueSlug = competition.espnSlug,
-                teamId = teamId
-            )
-            if (!response.isSuccessful) return@withContext null
-            val dto = response.body() ?: return@withContext null
-            val profile = LiveMatchMapper.mapEspnTeamScheduleToProfile(
-                schedule = dto,
-                competition = competition,
-                teamId = teamId,
-                teamName = teamName,
-                limit = limit
-            )
+            val byMatchId = linkedMapOf<String, HistoricalMatchSummary>()
+            fun addAll(items: List<HistoricalMatchSummary>) {
+                items.forEach { item ->
+                    if (item.matchId.isNotBlank() && !byMatchId.containsKey(item.matchId)) {
+                        byMatchId[item.matchId] = item
+                    }
+                }
+            }
+
+            // 1. Calendario de la competición actual
+            addAll(fetchScheduleEventsForSlug(competition.espnSlug, teamId, competition.shortName))
+
+            // 2. Si es copa o muestra escasa (< 6 PJ), consultar calendario global ESPN
+            if (byMatchId.size < 6) {
+                addAll(fetchScheduleEventsForSlug("all", teamId, competition.shortName))
+            }
+
+            // 3. Si sigue escaso (< 6 PJ), resolver defaultLeague doméstica del club
+            if (byMatchId.size < 6) {
+                try {
+                    val teamResp = NetworkClientFactory.espnService.getTeamDetail("all", teamId)
+                    val defSlug = teamResp.body()?.team?.defaultLeague?.slug?.trim().orEmpty()
+                    if (defSlug.isNotEmpty() && defSlug != competition.espnSlug) {
+                        addAll(fetchScheduleEventsForSlug(defSlug, teamId, defSlug.uppercase(Locale.US)))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+
+            var recent = byMatchId.values
+                .sortedBy { it.dateIso }
+                .takeLast(limit)
+                .reversed()
+
+            if (recent.isEmpty()) {
+                teamHistoryCache[cacheKey] = System.currentTimeMillis() to null
+                return@withContext null
+            }
+
+            if (enrichBoxscores) {
+                val boxTargets = recent.take(4)
+                val boxResults = coroutineScope {
+                    boxTargets.map { m ->
+                        async { m.matchId to fetchPastMatchTeamBoxscore(m.matchId, teamId) }
+                    }.awaitAll().toMap()
+                }
+                recent = recent.map { m ->
+                    val st = boxResults[m.matchId] ?: return@map m
+                    val cards = if (st.yellowCards != null || st.redCards != null) {
+                        (st.yellowCards ?: 0) + (st.redCards ?: 0)
+                    } else null
+                    m.copy(
+                        cornersFor = st.cornersTotal,
+                        shotsFor = st.shotsTotal,
+                        shotsOnTargetFor = st.shotsOnTarget,
+                        cardsFor = cards
+                    )
+                }
+            }
+
+            val profile = LiveMatchMapper.buildHistoricalProfileFromSummaries(teamId, teamName, recent)
             teamHistoryCache[cacheKey] = System.currentTimeMillis() to profile
             profile
         } catch (e: CancellationException) {
@@ -310,7 +418,7 @@ class SportsDataRepository(
 
     suspend fun preloadHistoriesForMatches(
         matches: List<MatchSnapshot>,
-        maxMatches: Int = 16
+        maxMatches: Int = 30
     ): Map<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>> = withContext(Dispatchers.IO) {
         val targets = matches
             .filter { it.status != MatchStatus.FINISHED && it.status != MatchStatus.POSTPONED }
@@ -322,10 +430,11 @@ class SportsDataRepository(
             .take(maxMatches)
 
         val entries = coroutineScope {
-            targets.map { m ->
+            targets.mapIndexed { idx, m ->
                 async {
-                    val hDef = async { fetchTeamHistory(m.competition, m.homeTeamId, m.homeTeamName, 10) }
-                    val aDef = async { fetchTeamHistory(m.competition, m.awayTeamId, m.awayTeamName, 10) }
+                    val enrichBoxes = idx < 10
+                    val hDef = async { fetchTeamHistory(m.competition, m.homeTeamId, m.homeTeamName, 10, enrichBoxes) }
+                    val aDef = async { fetchTeamHistory(m.competition, m.awayTeamId, m.awayTeamName, 10, enrichBoxes) }
                     m.id to (hDef.await() to aDef.await())
                 }
             }.awaitAll()

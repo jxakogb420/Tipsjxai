@@ -51,6 +51,8 @@ fun DashboardScreen(
     onLogPrediction: (RadarPrediction) -> Unit,
     onTogglePin: (MatchSnapshot, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    allMarkets: List<MarketAnalysis> = emptyList(),
+    onLogMarket: (MarketAnalysis) -> Unit = {},
     probabilitySurges: List<ProbabilitySurgeEvent> = emptyList(),
     onDismissSurgeAlert: (String) -> Unit = {}
 ) {
@@ -219,7 +221,7 @@ fun DashboardScreen(
             item {
                 EmptyDataNotice(
                     title = if (radarPredictions.isEmpty()) "Sin partidos en directo en este instante" else "Sin picks > 65% de acierto en vivo",
-                    subtitle = if (radarPredictions.isEmpty()) diagnostics.statusDetail else "El motor espera situaciones con probabilidad superior al 65%.",
+                    subtitle = if (radarPredictions.isEmpty()) "Revisa los Mejores Picks del Día debajo o sincroniza en vivo." else "El motor espera situaciones con probabilidad superior al 65%.",
                     icon = Icons.Filled.Radar
                 )
             }
@@ -228,6 +230,37 @@ fun DashboardScreen(
                 RadarPredictionCard(
                     prediction = pred,
                     onLogPrediction = { onLogPrediction(pred) }
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Mejores Picks del Día (> 65%)", style = MaterialTheme.typography.titleMedium, color = CrispWhite)
+                TextButton(onClick = { onNavigateToRoute("goals") }) {
+                    Text("Explorar mercados", color = NeonPitchGreen)
+                }
+            }
+        }
+
+        if (allMarkets.isEmpty()) {
+            item {
+                EmptyDataNotice(
+                    title = "Sin picks con > 65% de acierto confirmado",
+                    subtitle = "El motor analiza forma reciente, localía, córners, remates y tarjetas sin forzar selecciones predeterminadas.",
+                    icon = Icons.Filled.Analytics
+                )
+            }
+        } else {
+            items(allMarkets.take(6), key = { "dash_mk_${it.matchId}_${it.marketName}_${it.selection}" }) { mk ->
+                MarketAnalysisCard(
+                    market = mk,
+                    onLogMarket = { onLogMarket(mk) },
+                    onOpenMatch = { onOpenMatch(mk.matchId) }
                 )
             }
         }

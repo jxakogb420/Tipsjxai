@@ -423,10 +423,14 @@ object StatisticalPredictionEngine {
             val projHomeGoals = hg + expRemH
             val projAwayGoals = ag + expRemA
 
+            val minHistSample = if (homeHistory != null && awayHistory != null) {
+                min(homeHistory.sampleSize, awayHistory.sampleSize)
+            } else 0
             val goalConf = when {
-                (isLive && elapsed >= 18.0 && (hXg != null || hSot != null)) ||
-                    (homeHistory != null && awayHistory != null && homeHistory.sampleSize >= 5 && awayHistory.sampleSize >= 5) -> ConfidenceLevel.ALTA
-                (isLive && elapsed >= 10.0 && hasLiveGoalSignal) || (match.homeRecord != null && match.awayRecord != null) -> ConfidenceLevel.MEDIA
+                (isLive && elapsed >= 18.0 && (hXg != null || hSot != null)) || minHistSample >= 5 -> ConfidenceLevel.ALTA
+                (isLive && elapsed >= 10.0 && hasLiveGoalSignal) ||
+                    (match.homeRecord != null && match.awayRecord != null) ||
+                    minHistSample >= 2 -> ConfidenceLevel.MEDIA
                 else -> ConfidenceLevel.BAJA
             }
 
@@ -840,9 +844,12 @@ object StatisticalPredictionEngine {
                 direction = Direction.OUTCOME
             )
 
+            val sparseCupSample = !isLive && minHistSample in 1..4
+            val bookieFavorsAway = (match.odds?.awayWin ?: 99.0) < 1.85
+            val bookieFavorsHome = (match.odds?.homeWin ?: 99.0) < 1.85
             val pDnbHome = (pHome / (pHome + pAway).coerceAtLeast(1e-6)).coerceIn(0.04, 0.94)
             val pDnbAway = (pAway / (pHome + pAway).coerceAtLeast(1e-6)).coerceIn(0.04, 0.94)
-            if (pHome - pAway >= 0.08) {
+            if (pHome - pAway >= 0.08 && !(sparseCupSample && bookieFavorsAway)) {
                 markets += enrichMarketFields(
                     base = MarketAnalysis(
                         matchId = match.id,
@@ -865,7 +872,7 @@ object StatisticalPredictionEngine {
                     direction = Direction.OUTCOME
                 )
             }
-            if (pAway - pHome >= 0.08) {
+            if (pAway - pHome >= 0.08 && !(sparseCupSample && bookieFavorsHome)) {
                 markets += enrichMarketFields(
                     base = MarketAnalysis(
                         matchId = match.id,
@@ -892,7 +899,7 @@ object StatisticalPredictionEngine {
             // Solo emitimos Doble Oportunidad si hay diferencial claro >= 14 pp
             val p1X = (pHome + pDraw).coerceIn(0.05, 0.94)
             val pX2 = (pDraw + pAway).coerceIn(0.05, 0.94)
-            if (pHome - pAway >= 0.14) {
+            if (pHome - pAway >= 0.14 && !(sparseCupSample && bookieFavorsAway)) {
                 markets += enrichMarketFields(
                     base = MarketAnalysis(
                         matchId = match.id,
@@ -915,7 +922,7 @@ object StatisticalPredictionEngine {
                     direction = Direction.OUTCOME
                 )
             }
-            if (pAway - pHome >= 0.14) {
+            if (pAway - pHome >= 0.14 && !(sparseCupSample && bookieFavorsHome)) {
                 markets += enrichMarketFields(
                     base = MarketAnalysis(
                         matchId = match.id,
@@ -979,7 +986,7 @@ object StatisticalPredictionEngine {
 
             val cornerConf = when {
                 (hasLiveCorners && elapsed >= 20.0) || (hasHistCorners && !isLive) -> ConfidenceLevel.ALTA
-                hasLiveCorners && elapsed >= 10.0 -> ConfidenceLevel.MEDIA
+                (hasLiveCorners && elapsed >= 10.0) || hasHistCorners -> ConfidenceLevel.MEDIA
                 else -> ConfidenceLevel.BAJA
             }
 
@@ -1221,7 +1228,7 @@ object StatisticalPredictionEngine {
 
             val shotsConf = when {
                 (hasLiveShots && elapsed >= 16.0) || (hasHistShots && !isLive) -> ConfidenceLevel.ALTA
-                hasLiveShots && elapsed >= 8.0 -> ConfidenceLevel.MEDIA
+                (hasLiveShots && elapsed >= 8.0) || hasHistShots -> ConfidenceLevel.MEDIA
                 else -> ConfidenceLevel.BAJA
             }
             val shotDrivers = listOf(
@@ -1376,7 +1383,7 @@ object StatisticalPredictionEngine {
 
             val sotConf = when {
                 (hasLiveSot && elapsed >= 16.0) || (hasHistSot && !isLive) -> ConfidenceLevel.ALTA
-                hasLiveSot && elapsed >= 8.0 -> ConfidenceLevel.MEDIA
+                (hasLiveSot && elapsed >= 8.0) || hasHistSot -> ConfidenceLevel.MEDIA
                 else -> ConfidenceLevel.BAJA
             }
 
@@ -1550,7 +1557,7 @@ object StatisticalPredictionEngine {
 
             val cardsConf = when {
                 (hasLiveCardStats && elapsed >= 20.0) || (hasHistCardStats && !isLive) -> ConfidenceLevel.ALTA
-                hasLiveCardStats -> ConfidenceLevel.MEDIA
+                hasLiveCardStats || hasHistCardStats -> ConfidenceLevel.MEDIA
                 else -> ConfidenceLevel.BAJA
             }
 

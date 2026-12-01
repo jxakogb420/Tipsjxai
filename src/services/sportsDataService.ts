@@ -25,6 +25,10 @@ const teamHistoryMemoryCache = new Map<
   string,
   { fetchedAt: number; profile: TeamHistoricalProfile | null }
 >();
+const espnBoxscoreMemoryCache = new Map<
+  string,
+  { fetchedAt: number; teamsById: Record<string, TeamStats> }
+>();
 
 export interface ProviderApiKeys {
   apiFootballKey: string;
@@ -250,6 +254,117 @@ function parseEspnRecord(competitor: any): {
   return { summary, record: null };
 }
 
+function parseOddsScalarToDecimal(raw: unknown): number | null {
+  if (raw == null) return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw === 0) return null;
+    if (raw >= 100) return Number((1 + raw / 100).toFixed(2));
+    if (raw <= -100) return Number((1 + 100 / Math.abs(raw)).toFixed(2));
+    if (raw > 1.01 && raw < 50) return Number(raw.toFixed(2));
+    return null;
+  }
+  const s = String(raw).trim().toUpperCase();
+  if (!s) return null;
+  if (s === 'EVEN' || s === 'EV') return 2.0;
+  if (s.includes('/')) {
+    const [numStr, denStr] = s.split('/');
+    const num = Number(numStr);
+    const den = Number(denStr);
+    if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
+      return Number((1 + num / den).toFixed(2));
+    }
+  }
+  const numeric = Number(s.replace(/^\+/, ''));
+  if (!Number.isFinite(numeric) || numeric === 0) return null;
+  if (numeric >= 100) return Number((1 + numeric / 100).toFixed(2));
+  if (numeric <= -100) return Number((1 + 100 / Math.abs(numeric)).toFixed(2));
+  if (numeric > 1.01 && numeric < 50) return Number(numeric.toFixed(2));
+  return null;
+}
+
+function parseEspnPickcenterOdds(entries: any[] | undefined): BookmakerOdds | null {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  for (const p of entries) {
+    const homeWin =
+      parseOddsScalarToDecimal(p?.homeTeamOdds?.moneyLine) ??
+      parseOddsScalarToDecimal(p?.moneyline?.home?.close?.odds) ??
+      parseOddsScalarToDecimal(p?.moneyline?.home?.open?.odds);
+    const awayWin =
+      parseOddsScalarToDecimal(p?.awayTeamOdds?.moneyLine) ??
+      parseOddsScalarToDecimal(p?.moneyline?.away?.close?.odds) ??
+      parseOddsScalarToDecimal(p?.moneyline?.away?.open?.odds);
+    const draw =
+      parseOddsScalarToDecimal(p?.drawOdds?.moneyLine) ??
+      parseOddsScalarToDecimal(p?.moneyline?.draw?.close?.odds) ??
+      parseOddsScalarToDecimal(p?.moneyline?.draw?.open?.odds);
+
+    const parseLineNum = (rawLine: unknown): number | null => {
+      if (typeof rawLine === 'number' && Number.isFinite(rawLine)) return rawLine;
+      const m = String(rawLine ?? '').match(/(\d+(?:\.\d+)?)/);
+      return m ? Number(m[1]) : null;
+    };
+
+    let over15: number | null = null;
+    let under15: number | null = null;
+    let over25: number | null = null;
+    let under25: number | null = null;
+    let over35: number | null = null;
+    let under35: number | null = null;
+
+    const assignTotal = (lineVal: number | null, ov: number | null, un: number | null) => {
+      if (lineVal == null) return;
+      if (Math.abs(lineVal - 1.5) < 0.05) {
+        if (ov != null && over15 == null) over15 = ov;
+        if (un != null && under15 == null) under15 = un;
+      } else if (Math.abs(lineVal - 2.5) < 0.05) {
+        if (ov != null && over25 == null) over25 = ov;
+        if (un != null && under25 == null) under25 = un;
+      } else if (Math.abs(lineVal - 3.5) < 0.05) {
+        if (ov != null && over35 == null) over35 = ov;
+        if (un != null && under35 == null) under35 = un;
+      }
+    };
+
+    assignTotal(
+      Number.isFinite(Number(p?.overUnder)) ? Number(p.overUnder) : parseLineNum(p?.total?.over?.close?.line),
+      parseOddsScalarToDecimal(p?.overOdds) ?? parseOddsScalarToDecimal(p?.total?.over?.close?.odds),
+      parseOddsScalarToDecimal(p?.underOdds) ?? parseOddsScalarToDecimal(p?.total?.under?.close?.odds)
+    );
+    assignTotal(
+      parseLineNum(p?.total?.over?.open?.line) ?? parseLineNum(p?.total?.under?.open?.line),
+      parseOddsScalarToDecimal(p?.total?.over?.open?.odds),
+      parseOddsScalarToDecimal(p?.total?.under?.open?.odds)
+    );
+
+    if (
+      homeWin != null ||
+      draw != null ||
+      awayWin != null ||
+      over25 != null ||
+      under25 != null ||
+      over15 != null ||
+      over35 != null
+    ) {
+      const provName = String(p?.provider?.name ?? 'DraftKings').trim() || 'DraftKings';
+      return {
+        bookmakerName: provName,
+        sourceName: `ESPN Pickcenter (${provName})`,
+        updatedAtEpochMs: Date.now(),
+        homeWin,
+        draw,
+        awayWin,
+        over15,
+        under15,
+        over25,
+        under25,
+        over35,
+        under35
+      };
+    }
+  }
+  return null;
+}
+
 function parseFirstHalfGoals(competitor: any): number | null {
   const linescores: any[] = competitor?.linescores ?? [];
   const firstHalf = linescores.find((l) => Number(l?.period) === 1);
@@ -315,6 +430,7 @@ async function fetchEspnScoreboard(
       const htHome = hideScores ? null : parseFirstHalfGoals(homeObj);
       const htAway = hideScores ? null : parseFirstHalfGoals(awayObj);
       const venueName = compObj?.venue?.fullName ? String(compObj.venue.fullName) : null;
+      const sbOdds = parseEspnPickcenterOdds(compObj?.odds);
 
       mapped.push({
         id: `espn_${comp.id}_${evId}`,
@@ -350,7 +466,7 @@ async function fetchEspnScoreboard(
         statsAway,
         events: [],
         timeline: [],
-        odds: null,
+        odds: sbOdds,
         lastUpdatedMs: nowMs,
         dataSource: 'ESPN Live Feed',
         missingMetrics: buildMissingMetricsList(statsHome, statsAway, matchStatus),
@@ -468,6 +584,11 @@ export async function enrichEspnMatchSummary(match: MatchSnapshot): Promise<Matc
       }
     }
 
+    const espnOdds =
+      match.odds ??
+      parseEspnPickcenterOdds(summary?.pickcenter) ??
+      parseEspnPickcenterOdds(summary?.odds);
+
     return {
       ...match,
       statsHome,
@@ -475,6 +596,7 @@ export async function enrichEspnMatchSummary(match: MatchSnapshot): Promise<Matc
       halfTimeHomeScore: htHome,
       halfTimeAwayScore: htAway,
       events: dedup,
+      odds: espnOdds,
       lastUpdatedMs: Date.now(),
       missingMetrics: buildMissingMetricsList(statsHome, statsAway, match.status),
       referee,
@@ -625,11 +747,11 @@ export async function fetchLiveCompetitions(
     keys.oddsApiKey
   );
 
-  // Enrich LIVE, HALFTIME, and scheduled matches cleanly (when pre-match venue/H2H/injuries exist)
+  // Enrich LIVE, HALFTIME, and scheduled matches cleanly (venue/H2H/injuries + Pickcenter real odds)
   const enriched = await Promise.all(
     rawCollected.map(async (m, idx) => {
       const withOdds = attachRealOdds(m, oddsMap);
-      if (withOdds.status === 'LIVE' || withOdds.status === 'HALFTIME' || (withOdds.status === 'SCHEDULED' && idx < 18)) {
+      if (withOdds.status === 'LIVE' || withOdds.status === 'HALFTIME' || (withOdds.status === 'SCHEDULED' && idx < 24)) {
         return enrichEspnMatchSummary(withOdds);
       }
       return withOdds;
@@ -657,6 +779,13 @@ export async function fetchLiveCompetitions(
     (a, b) => statusOrder[a.status] - statusOrder[b.status] || a.startTimeEpochMs - b.startTimeEpochMs
   );
 
+  const hasPickcenterOdds = sorted.some((m) => m.odds != null);
+  const resolvedOddsSource = keys.oddsApiKey
+    ? 'The Odds API v4 (activa)'
+    : hasPickcenterOdds
+      ? `ESPN Pickcenter (${sorted.find((m) => m.odds != null)?.odds?.bookmakerName ?? 'DraftKings'})`
+      : 'Sin proveedor de cuotas (configure ODDS_API_KEY)';
+
   const now = Date.now();
   if (anySuccess) {
     try {
@@ -669,9 +798,7 @@ export async function fetchLiveCompetitions(
       diagnostics: {
         connectionStatus: 'CONECTADO',
         primarySource: 'ESPN Live Feed',
-        oddsSource: keys.oddsApiKey
-          ? 'The Odds API v4 (activa)'
-          : 'Sin proveedor de cuotas (configure ODDS_API_KEY)',
+        oddsSource: resolvedOddsSource,
         lastUpdatedMs: now,
         statusDetail:
           sorted.length === 0
@@ -679,7 +806,7 @@ export async function fetchLiveCompetitions(
             : `Conectado (ESPN Live Feed). ${sorted.length} partidos sincronizados en vivo.`,
         apiFootballConfigured: Boolean(keys.apiFootballKey),
         sportmonksConfigured: false,
-        oddsApiConfigured: Boolean(keys.oddsApiKey)
+        oddsApiConfigured: Boolean(keys.oddsApiKey) || hasPickcenterOdds
       }
     };
   }
@@ -711,26 +838,17 @@ export async function fetchLiveCompetitions(
   };
 }
 
-export async function fetchTeamHistory(
-  competition: CompetitionInfo,
+async function fetchScheduleEventsForSlug(
+  leagueSlug: string,
   teamId: string,
-  teamName: string,
-  limit: number = 10
-): Promise<TeamHistoricalProfile | null> {
-  if (!teamId) return null;
-  const cacheKey = `${competition.espnSlug}:${teamId}:${limit}`;
-  const cached = teamHistoryMemoryCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < TEAM_HISTORY_CACHE_TTL_MS) {
-    return cached.profile;
-  }
-
+  fallbackCompName: string
+): Promise<HistoricalMatchSummary[]> {
   try {
-    const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${competition.espnSlug}/teams/${encodeURIComponent(teamId)}/schedule`;
+    const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${leagueSlug}/teams/${encodeURIComponent(teamId)}/schedule`;
     const resp = await fetch(url);
-    if (!resp.ok) return null;
+    if (!resp.ok) return [];
     const data = await resp.json();
-    const completed: HistoricalMatchSummary[] = [];
-
+    const out: HistoricalMatchSummary[] = [];
     for (const ev of data?.events ?? []) {
       const compObj = ev?.competitions?.[0];
       if (!compObj?.status?.type?.completed) continue;
@@ -743,22 +861,150 @@ export async function fetchTeamHistory(
       const ga = Number(oppComp.score?.value ?? oppComp.score);
       if (!Number.isFinite(gf) || !Number.isFinite(ga)) continue;
 
-      completed.push({
+      out.push({
         matchId: String(ev?.id ?? ''),
         dateIso: String(ev?.date ?? '').slice(0, 10),
-        competitionName: competition.shortName,
+        competitionName: String(ev?.league?.abbreviation ?? ev?.league?.shortName ?? fallbackCompName),
         opponentName: String(oppComp.team?.displayName ?? 'Rival'),
         isHome: selfComp.homeAway === 'home',
         goalsFor: gf,
         goalsAgainst: ga
       });
     }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
-    const recent = completed.slice(-limit).reverse();
+async function fetchPastMatchTeamBoxscore(
+  matchId: string,
+  teamId: string
+): Promise<TeamStats | null> {
+  if (!matchId || !teamId) return null;
+  const cached = espnBoxscoreMemoryCache.get(matchId);
+  if (cached && Date.now() - cached.fetchedAt < TEAM_HISTORY_CACHE_TTL_MS) {
+    return cached.teamsById[teamId] ?? null;
+  }
+  try {
+    const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(matchId)}`;
+    const resp = await fetch(url);
+    if (!resp.ok) return null;
+    const summary = await resp.json();
+    const teamsById: Record<string, TeamStats> = {};
+    for (const entry of summary?.boxscore?.teams ?? []) {
+      const id = String(entry?.team?.id ?? '');
+      if (!id) continue;
+      teamsById[id] = parseEspnStats(entry?.statistics);
+    }
+    espnBoxscoreMemoryCache.set(matchId, { fetchedAt: Date.now(), teamsById });
+    return teamsById[teamId] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchTeamHistory(
+  competition: CompetitionInfo,
+  teamId: string,
+  teamName: string,
+  limit: number = 10,
+  enrichBoxscores: boolean = false
+): Promise<TeamHistoricalProfile | null> {
+  if (!teamId) return null;
+  const cacheKey = `${competition.espnSlug}:${teamId}:${limit}:${enrichBoxscores ? 'full' : 'lite'}`;
+  const cached = teamHistoryMemoryCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < TEAM_HISTORY_CACHE_TTL_MS) {
+    return cached.profile;
+  }
+
+  try {
+    const byMatchId = new Map<string, HistoricalMatchSummary>();
+    const addMatches = (list: HistoricalMatchSummary[]) => {
+      for (const item of list) {
+        if (item.matchId && !byMatchId.has(item.matchId)) {
+          byMatchId.set(item.matchId, item);
+        }
+      }
+    };
+
+    // 1. Primary competition schedule
+    addMatches(await fetchScheduleEventsForSlug(competition.espnSlug, teamId, competition.shortName));
+
+    // 2. If Cup or sparse (< 6 completed), query ESPN all-competitions schedule
+    if (byMatchId.size < 6) {
+      addMatches(await fetchScheduleEventsForSlug('all', teamId, competition.shortName));
+    }
+
+    // 3. If still < 6 (e.g. Bayern in `all`), resolve team's default domestic league slug
+    if (byMatchId.size < 6) {
+      try {
+        const teamResp = await fetch(
+          `https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(teamId)}`
+        );
+        if (teamResp.ok) {
+          const teamJson = await teamResp.json();
+          const defSlug = String(teamJson?.team?.defaultLeague?.slug ?? '').trim();
+          if (defSlug && defSlug !== competition.espnSlug) {
+            addMatches(await fetchScheduleEventsForSlug(defSlug, teamId, defSlug.toUpperCase()));
+          }
+        }
+      } catch {
+        // ignore optional defaultLeague lookup error
+      }
+    }
+
+    const sortedAll = Array.from(byMatchId.values()).sort((a, b) => a.dateIso.localeCompare(b.dateIso));
+    let recent = sortedAll.slice(-limit).reverse();
     if (recent.length === 0) {
       teamHistoryMemoryCache.set(cacheKey, { fetchedAt: Date.now(), profile: null });
       return null;
     }
+
+    let avgCorners: number | null = null;
+    let avgShots: number | null = null;
+    let avgShotsOnTarget: number | null = null;
+    let avgCards: number | null = null;
+
+    if (enrichBoxscores) {
+      const boxTargets = recent.slice(0, 4);
+      const boxResults = await Promise.all(
+        boxTargets.map((m) => fetchPastMatchTeamBoxscore(m.matchId, teamId))
+      );
+      const boxById = new Map<string, TeamStats>();
+      boxTargets.forEach((m, idx) => {
+        if (boxResults[idx]) boxById.set(m.matchId, boxResults[idx]!);
+      });
+      recent = recent.map((m) => {
+        const st = boxById.get(m.matchId);
+        if (!st) return m;
+        const cards =
+          st.yellowCards != null || st.redCards != null
+            ? (st.yellowCards ?? 0) + (st.redCards ?? 0)
+            : null;
+        return {
+          ...m,
+          cornersFor: st.cornersTotal ?? null,
+          shotsFor: st.shotsTotal ?? null,
+          shotsOnTargetFor: st.shotsOnTarget ?? null,
+          cardsFor: cards
+        };
+      });
+
+      const cornersVals = recent.map((m) => m.cornersFor).filter((v): v is number => v != null);
+      const shotsVals = recent.map((m) => m.shotsFor).filter((v): v is number => v != null);
+      const sotVals = recent.map((m) => m.shotsOnTargetFor).filter((v): v is number => v != null);
+      const cardsVals = recent.map((m) => m.cardsFor).filter((v): v is number => v != null);
+
+      const avgOrNull = (arr: number[]) =>
+        arr.length >= 2 ? arr.reduce((a, b) => a + b, 0) / arr.length : null;
+
+      avgCorners = avgOrNull(cornersVals);
+      avgShots = avgOrNull(shotsVals);
+      avgShotsOnTarget = avgOrNull(sotVals);
+      avgCards = avgOrNull(cardsVals);
+    }
+
     const last5 = recent.slice(0, 5);
     const homeMatches = recent.filter((m) => m.isHome);
     const awayMatches = recent.filter((m) => !m.isHome);
@@ -777,11 +1023,15 @@ export async function fetchTeamHistory(
       homeAvgGoalsAgainst: homeMatches.length ? avg(homeMatches.map((m) => m.goalsAgainst)) : null,
       awayAvgGoalsFor: awayMatches.length ? avg(awayMatches.map((m) => m.goalsFor)) : null,
       awayAvgGoalsAgainst: awayMatches.length ? avg(awayMatches.map((m) => m.goalsAgainst)) : null,
-      avgCorners: null,
-      avgCards: null,
+      avgCorners,
+      avgShots,
+      avgShotsOnTarget,
+      avgCards,
       dataSource: 'ESPN Live Feed',
       missingNote:
-        'El calendario histórico de ESPN provee goles, últimos 5/10 y localía/visita; córners/remates/tarjetas históricos requieren proveedor pago.'
+        avgCorners != null
+          ? `Promedios completos desde ${recent.length}P oficiales y estadísticas reales recientes (córners/remates/tarjetas).`
+          : 'El calendario histórico de ESPN provee goles, últimos 5/10 y localía/visita; abre la ficha del partido para cargar boxscores detallados.'
     };
     teamHistoryMemoryCache.set(cacheKey, { fetchedAt: Date.now(), profile });
     return profile;
@@ -792,17 +1042,18 @@ export async function fetchTeamHistory(
 
 export async function fetchTeamHistoriesForMatches(
   matches: MatchSnapshot[],
-  maxMatches: number = 14
+  maxMatches: number = 30
 ): Promise<Record<string, { home: TeamHistoricalProfile | null; away: TeamHistoricalProfile | null }>> {
   const targets = matches
     .filter((m) => m.status !== 'FINISHED' && m.status !== 'POSTPONED')
     .slice(0, maxMatches);
   const out: Record<string, { home: TeamHistoricalProfile | null; away: TeamHistoricalProfile | null }> = {};
   await Promise.all(
-    targets.map(async (m) => {
+    targets.map(async (m, idx) => {
+      const enrichBoxes = idx < 10;
       const [home, away] = await Promise.all([
-        fetchTeamHistory(m.competition, m.homeTeamId, m.homeTeamName, 10),
-        fetchTeamHistory(m.competition, m.awayTeamId, m.awayTeamName, 10)
+        fetchTeamHistory(m.competition, m.homeTeamId, m.homeTeamName, 10, enrichBoxes),
+        fetchTeamHistory(m.competition, m.awayTeamId, m.awayTeamName, 10, enrichBoxes)
       ]);
       out[m.id] = { home, away };
     })

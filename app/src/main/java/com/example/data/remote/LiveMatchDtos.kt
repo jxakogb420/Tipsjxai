@@ -469,10 +469,19 @@ data class EspnSeasonDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class EspnLeagueMetaDto(
+    val id: String? = null,
+    val abbreviation: String? = null,
+    val shortName: String? = null,
+    val slug: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class EspnEventDto(
     val id: String? = null,
     val date: String? = null,
     val season: EspnSeasonDto? = null,
+    val league: EspnLeagueMetaDto? = null,
     val competitions: List<EspnCompetitionDto>? = null
 )
 
@@ -481,7 +490,8 @@ data class EspnCompetitionDto(
     val status: EspnStatusDto? = null,
     val competitors: List<EspnCompetitorDto>? = null,
     val notes: List<EspnNoteDto>? = null,
-    val venue: EspnVenueDto? = null
+    val venue: EspnVenueDto? = null,
+    val odds: List<EspnPickcenterItemDto>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -552,7 +562,80 @@ data class EspnSummaryDto(
     val keyEvents: List<EspnKeyEventDto>? = null,
     val gameInfo: EspnGameInfoDto? = null,
     val injuries: List<EspnTeamInjuriesDto>? = null,
-    val headToHeadGames: List<EspnH2HGroupDto>? = null
+    val headToHeadGames: List<EspnH2HGroupDto>? = null,
+    val pickcenter: List<EspnPickcenterItemDto>? = null,
+    val odds: List<EspnPickcenterItemDto>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnTeamDetailResponseDto(
+    val team: EspnTeamDetailDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnTeamDetailDto(
+    val id: String? = null,
+    val defaultLeague: EspnTeamDefaultLeagueDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnTeamDefaultLeagueDto(
+    val slug: String? = null,
+    val name: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnPickcenterItemDto(
+    val provider: EspnPickcenterProviderDto? = null,
+    val homeTeamOdds: EspnTeamOddsSideDto? = null,
+    val awayTeamOdds: EspnTeamOddsSideDto? = null,
+    val drawOdds: EspnTeamOddsSideDto? = null,
+    val moneyline: EspnMoneylineDto? = null,
+    val overUnder: Double? = null,
+    val overOdds: FlexibleScalar? = null,
+    val underOdds: FlexibleScalar? = null,
+    val total: EspnTotalDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnPickcenterProviderDto(
+    val name: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnTeamOddsSideDto(
+    val moneyLine: FlexibleScalar? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnMoneylineDto(
+    val home: EspnMoneylineSideDto? = null,
+    val away: EspnMoneylineSideDto? = null,
+    val draw: EspnMoneylineSideDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnMoneylineSideDto(
+    val close: EspnOddsValueHolderDto? = null,
+    val open: EspnOddsValueHolderDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnTotalDto(
+    val over: EspnTotalSideDto? = null,
+    val under: EspnTotalSideDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnTotalSideDto(
+    val close: EspnOddsValueHolderDto? = null,
+    val open: EspnOddsValueHolderDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EspnOddsValueHolderDto(
+    val odds: FlexibleScalar? = null,
+    val line: FlexibleScalar? = null
 )
 
 @JsonClass(generateAdapter = true)

@@ -496,6 +496,8 @@ fun RadarAuthenticatedRoot(
                             onNavigateToRoute = ::navigateTopLevel,
                             onLogPrediction = viewModel::logRadarPrediction,
                             onTogglePin = viewModel::togglePinMatch,
+                            allMarkets = allMarkets,
+                            onLogMarket = { mk -> viewModel.logMarketPrediction(mk, mk.realDecimalOdds, mk.expectedValue) },
                             probabilitySurges = probabilitySurges,
                             onDismissSurgeAlert = viewModel::dismissProbabilitySurge
                         )

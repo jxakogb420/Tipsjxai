@@ -189,7 +189,7 @@ export default function App() {
 
     // Preload real per-team historical profiles asynchronously for top active matches
     if (result.matches.length > 0) {
-      fetchTeamHistoriesForMatches(result.matches, 16).then((loaded) => {
+      fetchTeamHistoriesForMatches(result.matches, 30).then((loaded) => {
         setHistoriesByMatchId((prev) => ({ ...prev, ...loaded }));
       });
     }
@@ -288,8 +288,8 @@ export default function App() {
         })
         .sort(
           (a, b) =>
-            (b.expectedValue ?? -1) - (a.expectedValue ?? -1) ||
-            b.modelProbability - a.modelProbability
+            b.modelProbability - a.modelProbability ||
+            (b.expectedValue ?? -1) - (a.expectedValue ?? -1)
         ),
     [matches, historiesByMatchId]
   );
@@ -375,8 +375,8 @@ export default function App() {
     if (found) {
       const [updated, homeH, awayH] = await Promise.all([
         enrichEspnMatchSummary(found),
-        fetchTeamHistory(found.competition, found.homeTeamId, found.homeTeamName, 10),
-        fetchTeamHistory(found.competition, found.awayTeamId, found.awayTeamName, 10)
+        fetchTeamHistory(found.competition, found.homeTeamId, found.homeTeamName, 10, true),
+        fetchTeamHistory(found.competition, found.awayTeamId, found.awayTeamName, 10, true)
       ]);
       setMatches((prev) => prev.map((m) => (m.id === matchId ? updated : m)));
       setHistoriesByMatchId((prev) => ({
@@ -472,8 +472,8 @@ export default function App() {
       setHistSampleSize(sample);
       setHistLoading(true);
       const [h, a] = await Promise.all([
-        fetchTeamHistory(m.competition, m.homeTeamId, m.homeTeamName, sample),
-        fetchTeamHistory(m.competition, m.awayTeamId, m.awayTeamName, sample)
+        fetchTeamHistory(m.competition, m.homeTeamId, m.homeTeamName, sample, true),
+        fetchTeamHistory(m.competition, m.awayTeamId, m.awayTeamName, sample, true)
       ]);
       setHistPair([h, a]);
       setHistLoading(false);
@@ -690,7 +690,7 @@ export default function App() {
               {highAccuracyRadarPredictions.length === 0 ? (
                 <EmptyDataNotice
                   title="Sin picks en vivo > 65% en esta ventana"
-                  subtitle="Cambia a ventanas de 10/15 min en el Radar Predictivo o revisa los mercados analizados > 65%."
+                  subtitle="Cambia a ventanas de 10/15 min en el Radar Predictivo o revisa los Mejores Picks del Día debajo."
                 />
               ) : (
                 <div className="cards-grid-2">
@@ -699,6 +699,33 @@ export default function App() {
                       key={`${p.matchId}_${p.eventType}_${p.window}`}
                       prediction={p}
                       onLogPrediction={() => handleLogRadarPrediction(p)}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="display" style={{ fontSize: 16, fontWeight: 700 }}>
+                  Mejores Picks del Día (&gt; 65% Acierto • Mayor a Menor)
+                </span>
+                <button type="button" className="btn btn-ghost" onClick={() => setRoute('goals')} style={{ color: 'var(--neon-green)' }}>
+                  Explorar mercados
+                </button>
+              </div>
+
+              {allMarkets.length === 0 ? (
+                <EmptyDataNotice
+                  title={isSyncing ? 'Analizando historial individual de clubes...' : 'Sin picks con > 65% de acierto confirmado'}
+                  subtitle="El motor evalúa forma reciente, localía, córners, remates y tarjetas individuales sin rellenar selecciones por defecto."
+                />
+              ) : (
+                <div className="cards-grid-2">
+                  {allMarkets.slice(0, 6).map((m) => (
+                    <MarketAnalysisCard
+                      key={`dash_${m.matchId}_${m.marketName}_${m.selection}`}
+                      market={m}
+                      onLogMarket={() => handleLogMarket(m)}
+                      onOpenMatch={() => openMatchDetail(m.matchId)}
                     />
                   ))}
                 </div>
