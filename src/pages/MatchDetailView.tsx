@@ -19,6 +19,7 @@ import {
 } from '../engines/statisticalEngine';
 import { NextCardPredictionCard } from '../components/NextCardPredictionCard';
 import {
+  EmptyDataNotice,
   MarketAnalysisCard,
   RadarPredictionCard,
   ValueBetCard
@@ -73,7 +74,8 @@ export const MatchDetailView: React.FC<{
             m.modelProbability <= MAX_REASONABLE_MARKET_PROB &&
             (m.realDecimalOdds == null || m.realDecimalOdds >= MIN_MARKET_ODDS)
         )
-        .sort((a, b) => b.modelProbability - a.modelProbability),
+        .sort((a, b) => b.modelProbability - a.modelProbability)
+        .slice(0, 4),
     [allMarkets]
   );
 
@@ -333,18 +335,25 @@ export const MatchDetailView: React.FC<{
       )}
 
       <div className="display" style={{ fontSize: 16, fontWeight: 700 }}>
-        Mercados Analizados (&gt; 65% Acierto • Mayor a Menor)
+        Mercados Analizados (Top 4 • Mayor % de acierto primero)
       </div>
-      <div className="cards-grid-2">
-        {eligibleMarkets.map((m) => (
-          <MarketAnalysisCard
-            key={`${m.marketName}_${m.selection}`}
-            market={m}
-            onLogMarket={() => onLogMarket(m)}
-            onOpenMatch={() => {}}
-          />
-        ))}
-      </div>
+      {eligibleMarkets.length === 0 ? (
+        <EmptyDataNotice
+          title="Sin mercados > 65% disponibles para este encuentro"
+          subtitle="Solo se muestran los 4 mercados razonables con mayor porcentaje de acierto (> 65%)."
+        />
+      ) : (
+        <div className="cards-grid-2">
+          {eligibleMarkets.map((m) => (
+            <MarketAnalysisCard
+              key={`${m.marketName}_${m.selection}`}
+              market={m}
+              onLogMarket={() => onLogMarket(m)}
+              onOpenMatch={() => {}}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 };

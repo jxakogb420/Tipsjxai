@@ -566,7 +566,7 @@ export default function App() {
                 <div className="hero-kicker">CENTRO DE INTELIGENCIA</div>
                 <h2 className="hero-title">Football Radar AI</h2>
                 <p className="hero-sub">
-                  20 competiciones • Modelos Poisson, Supervivencia en Competencia y Regresión Logística en vivo
+                  {ALL_COMPETITIONS.length} competiciones • Modelos Poisson, Supervivencia en Competencia y Regresión Logística en vivo
                 </p>
               </div>
 
@@ -760,7 +760,7 @@ export default function App() {
                       }))
                     }
                   >
-                    <option value="">Todas las competiciones (20)</option>
+                    <option value="">Todas las competiciones ({ALL_COMPETITIONS.length})</option>
                     {ALL_COMPETITIONS.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} ({c.country})

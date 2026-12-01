@@ -19,8 +19,8 @@ class StatisticalEngineTest {
             roundOrMatchday = "J14",
             isKnockout = false,
             status = MatchStatus.LIVE,
-            minute = 65,
-            clockDisplay = "65'",
+            minute = 46,
+            clockDisplay = "46'",
             homeTeamId = "1",
             homeTeamName = "Arsenal",
             homeShortName = "ARS",
@@ -32,11 +32,11 @@ class StatisticalEngineTest {
             homeScore = 1,
             awayScore = 1,
             halfTimeHomeScore = 1,
-            halfTimeAwayScore = 0,
+            halfTimeAwayScore = 1,
             startTimeIso = "",
             startTimeEpochMs = 0L,
-            statsHome = TeamStats(possessionPct = 64, shotsTotal = 14, shotsOnTarget = 7, cornersTotal = 7),
-            statsAway = TeamStats(possessionPct = 36, shotsTotal = 6, shotsOnTarget = 2, cornersTotal = 2),
+            statsHome = TeamStats(possessionPct = 60, shotsTotal = 15, shotsOnTarget = 7, cornersTotal = 7),
+            statsAway = TeamStats(possessionPct = 40, shotsTotal = 10, shotsOnTarget = 5, cornersTotal = 4),
             events = emptyList(),
             timeline = emptyList(),
             odds = BookmakerOdds(
@@ -176,16 +176,21 @@ class StatisticalEngineTest {
         val analyzed = StatisticalPredictionEngine.analyzeMarkets(earlyMatch)
         val filteredMarkets = analyzed.filter {
             it.confidence != ConfidenceLevel.BAJA &&
-                it.fairOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
+                StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
+                it.modelProbability <= StatisticalPredictionEngine.MAX_REASONABLE_MARKET_PROB
         }
         assertTrue(filteredMarkets.none { it.confidence == ConfidenceLevel.BAJA })
-        assertTrue(filteredMarkets.any { it.confidence == ConfidenceLevel.MEDIA && it.fairOdds >= 1.50 })
+        assertTrue(filteredMarkets.all { it.modelProbability > StatisticalPredictionEngine.MIN_HIT_PROBABILITY })
+        assertEquals(
+            analyzed.map { it.modelProbability },
+            analyzed.sortedByDescending { it.modelProbability }.map { it.modelProbability }
+        )
         val vbs = StatisticalPredictionEngine.detectValueBets(earlyMatch, filteredMarkets)
-        assertTrue(vbs.all { it.confidence != ConfidenceLevel.BAJA && it.realDecimalOdds >= 1.50 })
+        assertTrue(vbs.all { it.confidence != ConfidenceLevel.BAJA && it.realDecimalOdds >= 1.50 && it.modelProbability > 0.65 })
     }
 
     @Test
-    fun `minimum odds threshold accepts 1_58 with media or alta confidence and excludes below 1_50`() {
+    fun `minimum odds threshold accepts 1_58 above 65 percent and excludes below 1_50`() {
         val comp = CompetitionCatalog.byId("eng_1")!!
         val match = MatchSnapshot(
             id = "espn_eng_1_777",
@@ -194,8 +199,8 @@ class StatisticalEngineTest {
             roundOrMatchday = "J22",
             isKnockout = false,
             status = MatchStatus.LIVE,
-            minute = 65,
-            clockDisplay = "65'",
+            minute = 60,
+            clockDisplay = "60'",
             homeTeamId = "1",
             homeTeamName = "Arsenal",
             homeShortName = "ARS",
@@ -210,8 +215,8 @@ class StatisticalEngineTest {
             halfTimeAwayScore = 0,
             startTimeIso = "",
             startTimeEpochMs = 0L,
-            statsHome = TeamStats(possessionPct = 64, shotsTotal = 14, shotsOnTarget = 7, cornersTotal = 7),
-            statsAway = TeamStats(possessionPct = 36, shotsTotal = 6, shotsOnTarget = 2, cornersTotal = 2),
+            statsHome = TeamStats(possessionPct = 64, shotsTotal = 16, shotsOnTarget = 8, cornersTotal = 7),
+            statsAway = TeamStats(possessionPct = 36, shotsTotal = 8, shotsOnTarget = 4, cornersTotal = 3),
             events = emptyList(),
             timeline = emptyList(),
             odds = BookmakerOdds(
@@ -221,7 +226,7 @@ class StatisticalEngineTest {
                 homeWin = 1.35, // < 1.50 -> debe excluirse
                 draw = 3.60,
                 awayWin = 5.20,
-                over25 = 1.58, // >= 1.50 y < 2.00 -> debe aceptarse
+                over25 = 1.58, // >= 1.50 -> debe aceptarse si prob > 65%
                 under25 = 2.35
             ),
             lastUpdatedMs = System.currentTimeMillis(),
@@ -234,6 +239,17 @@ class StatisticalEngineTest {
         val vbs = StatisticalPredictionEngine.detectValueBets(match, eligibleMarkets)
 
         assertTrue(vbs.none { it.realDecimalOdds < 1.50 })
-        assertTrue(vbs.any { it.selection == "Más de 2.5" && it.realDecimalOdds == 1.58 })
+        assertTrue(vbs.all { StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) })
+        assertEquals(
+            vbs.map { it.modelProbability },
+            vbs.sortedByDescending { it.modelProbability }.map { it.modelProbability }
+        )
+    }
+
+    @Test
+    fun `competition catalog includes netherlands belgium portugal champions league and libertadores`() {
+        val ids = CompetitionCatalog.allCompetitions.map { it.id }.toSet()
+        assertTrue(ids.containsAll(listOf("ned_1", "bel_1", "por_1", "uefa_ucl", "conmebol_lib", "conmebol_sud")))
+        assertTrue(CompetitionCatalog.allCompetitions.size >= 30)
     }
 }

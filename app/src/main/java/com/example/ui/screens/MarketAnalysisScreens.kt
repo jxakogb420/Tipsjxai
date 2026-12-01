@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.FeedDiagnostics
+import com.example.domain.engine.StatisticalPredictionEngine
 import com.example.domain.model.ConfidenceLevel
 import com.example.domain.model.MarketAnalysis
 import com.example.domain.model.MarketCategory
@@ -38,11 +39,15 @@ fun SpecializedMarketScreen(
     cardForecasts: List<NextCardForecast> = emptyList(),
     onLogCardForecast: (NextCardForecast) -> Unit = {}
 ) {
-    val filtered = allMarkets.filter {
-        it.category == category &&
-            it.confidence != ConfidenceLevel.BAJA &&
-            it.fairOdds >= 1.50
-    }
+    val filtered = allMarkets
+        .filter {
+            it.category == category &&
+                it.confidence != ConfidenceLevel.BAJA &&
+                StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
+                it.modelProbability <= StatisticalPredictionEngine.MAX_REASONABLE_MARKET_PROB &&
+                (it.realDecimalOdds == null || it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS)
+        }
+        .sortedByDescending { it.modelProbability }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -63,7 +68,7 @@ fun SpecializedMarketScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = SlateText)
                     Spacer(modifier = Modifier.height(8.dp))
-                    TagPill("Filtro activo: Confianza Media / Alta • Cuota ≥ 1.50", NeonPitchGreen)
+                    TagPill("Filtro activo: > 65% Acierto • Mayor a Menor • Cuotas ≥ 1.50", NeonPitchGreen)
                 }
             }
         }
@@ -88,8 +93,8 @@ fun SpecializedMarketScreen(
         if (filtered.isEmpty() && (category != MarketCategory.CARDS || cardForecasts.isEmpty())) {
             item {
                 EmptyDataNotice(
-                    title = "Sin mercados de confianza Media/Alta y cuota ≥ 1.50 en ${category.label}",
-                    subtitle = "Solo se muestran mercados con confianza Media o Alta y cuota igual o superior a 1.50.",
+                    title = "Sin mercados > 65% de acierto en ${category.label}",
+                    subtitle = "Solo se muestran mercados razonables con más de 65% de probabilidad de acierto (cuotas reales ≥ 1.50), ordenados de mayor a menor.",
                     icon = Icons.Filled.Analytics
                 )
             }
@@ -110,13 +115,14 @@ fun MarketAnalysisCard(
     market: MarketAnalysis,
     onLogMarket: () -> Unit,
     onOpenMatch: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showOpenMatchButton: Boolean = true
 ) {
     val pct = (market.modelProbability * 100).roundToInt()
-    val accent = when (market.confidence) {
-        ConfidenceLevel.ALTA -> NeonPitchGreen
-        ConfidenceLevel.MEDIA -> ElectricCyan
-        ConfidenceLevel.BAJA -> AmberAlert
+    val accent = when {
+        pct >= 75 -> NeonPitchGreen
+        pct > 65 -> ElectricCyan
+        else -> AmberAlert
     }
 
     Card(
@@ -158,8 +164,11 @@ fun MarketAnalysisCard(
 
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TagPill("$pct% Acierto", accent)
                 TagPill("Cuota justa: ${"%.2f".format(market.fairOdds)}", ElectricCyan)
-                TagPill("Confianza: ${market.confidence.label}", accent)
+                if (market.realDecimalOdds != null) {
+                    TagPill("Cuota casa: ${"%.2f".format(market.realDecimalOdds)}", NeonPitchGreen)
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -189,8 +198,10 @@ fun MarketAnalysisCard(
                     modifier = Modifier.weight(1f)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = onOpenMatch) {
-                        Text("Ficha", color = ElectricCyan)
+                    if (showOpenMatchButton) {
+                        TextButton(onClick = onOpenMatch) {
+                            Text("Ficha", color = ElectricCyan)
+                        }
                     }
                     OutlinedButton(
                         onClick = onLogMarket,

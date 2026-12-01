@@ -27,9 +27,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.FeedDiagnostics
+import com.example.domain.engine.StatisticalPredictionEngine
 import com.example.domain.model.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import kotlin.math.roundToInt
 
 @Composable
 fun PredictiveRadarScreen(
@@ -47,9 +49,16 @@ fun PredictiveRadarScreen(
     onOpenMatch: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var onlyHighHit by remember { mutableStateOf(true) }
     val showCardsModule = selectedMarketFilter == RadarMarketFilter.ALL || selectedMarketFilter == RadarMarketFilter.CARDS
-    val nonDuplicatePredictions = remember(predictions, showCardsModule) {
-        if (showCardsModule) predictions.filter { it.eventType != RadarEventType.NEXT_CARD } else predictions
+    val nonDuplicatePredictions = remember(predictions, showCardsModule, onlyHighHit) {
+        val base = if (showCardsModule) predictions.filter { it.eventType != RadarEventType.NEXT_CARD } else predictions
+        val filtered = if (onlyHighHit) {
+            base.filter { StatisticalPredictionEngine.isAboveMinHitRate(it.probability) }
+        } else {
+            base
+        }
+        filtered.sortedByDescending { it.probability }
     }
 
     LazyColumn(
@@ -112,6 +121,17 @@ fun PredictiveRadarScreen(
                     )
                 }
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            FilterChip(
+                selected = onlyHighHit,
+                onClick = { onlyHighHit = !onlyHighHit },
+                label = { Text("Solo > 65% acierto (mayor a menor)") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = DeepEmeraldContainer,
+                    selectedLabelColor = NeonPitchGreen
+                ),
+                modifier = Modifier.testTag("radar_only_high_hit_chip")
+            )
         }
 
         if (momentumAlerts.isNotEmpty()) {
@@ -162,8 +182,12 @@ fun PredictiveRadarScreen(
         if (nonDuplicatePredictions.isEmpty() && (!showCardsModule || cardForecasts.isEmpty())) {
             item {
                 EmptyDataNotice(
-                    title = "Sin eventos en vivo para proyectar",
-                    subtitle = "El radar predictivo calcula probabilidades dinámicas cuando hay partidos en directo con métricas estadísticas reales.",
+                    title = if (onlyHighHit) "Sin eventos en vivo con > 65% de acierto" else "Sin eventos en vivo para proyectar",
+                    subtitle = if (onlyHighHit) {
+                        "No hay acontecimientos proyectados por encima del 65% en esta ventana. Puedes desactivar el filtro para ver probabilidades menores."
+                    } else {
+                        "El radar predictivo calcula probabilidades dinámicas cuando hay partidos en directo con métricas estadísticas reales."
+                    },
                     icon = Icons.Filled.Radar
                 )
             }
@@ -178,6 +202,10 @@ fun PredictiveRadarScreen(
     }
 }
 
+private enum class HitRateFilter {
+    ALL, TOP_75, SOLID_66
+}
+
 @Composable
 fun ValueBetsScreen(
     diagnostics: FeedDiagnostics,
@@ -186,32 +214,41 @@ fun ValueBetsScreen(
     onLogValueBet: (ValueBetOpportunity) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedConfidence by remember { mutableStateOf<ConfidenceLevel?>(null) }
+    var selectedHitTier by remember { mutableStateOf(HitRateFilter.ALL) }
 
     val baseEligibleBets = remember(valueBets) {
-        valueBets.filter {
-            it.confidence != ConfidenceLevel.BAJA && it.realDecimalOdds >= 1.50
-        }
+        valueBets
+            .filter {
+                it.confidence != ConfidenceLevel.BAJA &&
+                    StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
+                    it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
+            }
+            .sortedWith(
+                compareByDescending<ValueBetOpportunity> { it.modelProbability }
+                    .thenByDescending { it.expectedValue }
+            )
     }
-    val highCount = remember(baseEligibleBets) {
-        baseEligibleBets.count { it.confidence == ConfidenceLevel.ALTA }
+    val top75Count = remember(baseEligibleBets) {
+        baseEligibleBets.count { (it.modelProbability * 100).roundToInt() >= 75 }
     }
-    val mediumCount = remember(baseEligibleBets) {
-        baseEligibleBets.count { it.confidence == ConfidenceLevel.MEDIA }
+    val solid66Count = remember(baseEligibleBets) {
+        baseEligibleBets.count { (it.modelProbability * 100).roundToInt() in 66..74 }
     }
 
-    val filteredBets = remember(baseEligibleBets, selectedConfidence) {
-        when (selectedConfidence) {
-            ConfidenceLevel.ALTA -> baseEligibleBets.filter { it.confidence == ConfidenceLevel.ALTA }
-            ConfidenceLevel.MEDIA -> baseEligibleBets.filter { it.confidence == ConfidenceLevel.MEDIA }
-            else -> baseEligibleBets
+    val filteredBets = remember(baseEligibleBets, selectedHitTier) {
+        when (selectedHitTier) {
+            HitRateFilter.TOP_75 -> baseEligibleBets.filter { (it.modelProbability * 100).roundToInt() >= 75 }
+            HitRateFilter.SOLID_66 -> baseEligibleBets.filter { (it.modelProbability * 100).roundToInt() in 66..74 }
+            HitRateFilter.ALL -> baseEligibleBets
         }
     }
 
-    val confirmedHigh = filteredBets.filter { it.isConfirmedValueBet && it.confidence == ConfidenceLevel.ALTA }
-    val confirmedMedia = filteredBets.filter { it.isConfirmedValueBet && it.confidence == ConfidenceLevel.MEDIA }
-    val rejected = filteredBets.filter { !it.isConfirmedValueBet }
-        .sortedWith(compareBy<ValueBetOpportunity> { if (it.confidence == ConfidenceLevel.ALTA) 0 else 1 }.thenByDescending { it.expectedValue })
+    val confirmed = remember(filteredBets) {
+        filteredBets.filter { it.isConfirmedValueBet }
+    }
+    val rejected = remember(filteredBets) {
+        filteredBets.filter { !it.isConfirmedValueBet }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -232,11 +269,11 @@ fun ValueBetsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Info, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Metodología y Niveles de Confianza", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+                        Text("Metodología y Filtro por % de Acierto", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Probabilidad implícita = 1 / Cuota decimal • EV = (Probabilidad IA × Cuota) - 1\nFiltro activo: cuotas ≥ 1.50 con ventaja matemática EV > +3.0%.",
+                        text = "Probabilidad implícita = 1 / Cuota decimal • EV = (Probabilidad IA × Cuota) - 1\nOrdenado de mayor a menor % de acierto (> 65%) en mercados razonables con cuotas ≥ 1.50.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateText
                     )
@@ -246,16 +283,16 @@ fun ValueBetsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ConfidenceLegendBox(
-                            title = "Confianza Alta",
-                            detail = "Muestra completa • Margen 3%",
+                            title = "≥ 75% Acierto",
+                            detail = "Máxima probabilidad • Cuota ≥ 1.50",
                             accent = NeonPitchGreen,
                             container = DeepEmeraldContainer,
                             icon = Icons.Filled.Verified,
                             modifier = Modifier.weight(1f)
                         )
                         ConfidenceLegendBox(
-                            title = "Confianza Media",
-                            detail = "Datos parciales • Margen 5%",
+                            title = "66%–74% Acierto",
+                            detail = "Base estadística sólida • EV > +3%",
                             accent = ElectricCyan,
                             container = ElectricCyan.copy(alpha = 0.12f),
                             icon = Icons.Filled.Speed,
@@ -274,9 +311,9 @@ fun ValueBetsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
-                    selected = selectedConfidence == null,
-                    onClick = { selectedConfidence = null },
-                    label = { Text("Todas (${baseEligibleBets.size})") },
+                    selected = selectedHitTier == HitRateFilter.ALL,
+                    onClick = { selectedHitTier = HitRateFilter.ALL },
+                    label = { Text("Todos >65% (${baseEligibleBets.size})") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = ElevatedCard,
                         selectedLabelColor = CrispWhite
@@ -284,9 +321,9 @@ fun ValueBetsScreen(
                     modifier = Modifier.testTag("vb_filter_all")
                 )
                 FilterChip(
-                    selected = selectedConfidence == ConfidenceLevel.ALTA,
+                    selected = selectedHitTier == HitRateFilter.TOP_75,
                     onClick = {
-                        selectedConfidence = if (selectedConfidence == ConfidenceLevel.ALTA) null else ConfidenceLevel.ALTA
+                        selectedHitTier = if (selectedHitTier == HitRateFilter.TOP_75) HitRateFilter.ALL else HitRateFilter.TOP_75
                     },
                     leadingIcon = {
                         Icon(
@@ -296,7 +333,7 @@ fun ValueBetsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                     },
-                    label = { Text("Confianza Alta ($highCount)") },
+                    label = { Text("≥ 75% Acierto ($top75Count)") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = DeepEmeraldContainer,
                         selectedLabelColor = NeonPitchGreen
@@ -304,9 +341,9 @@ fun ValueBetsScreen(
                     modifier = Modifier.testTag("vb_filter_high")
                 )
                 FilterChip(
-                    selected = selectedConfidence == ConfidenceLevel.MEDIA,
+                    selected = selectedHitTier == HitRateFilter.SOLID_66,
                     onClick = {
-                        selectedConfidence = if (selectedConfidence == ConfidenceLevel.MEDIA) null else ConfidenceLevel.MEDIA
+                        selectedHitTier = if (selectedHitTier == HitRateFilter.SOLID_66) HitRateFilter.ALL else HitRateFilter.SOLID_66
                     },
                     leadingIcon = {
                         Icon(
@@ -316,7 +353,7 @@ fun ValueBetsScreen(
                             modifier = Modifier.size(16.dp)
                         )
                     },
-                    label = { Text("Confianza Media ($mediumCount)") },
+                    label = { Text("66%–74% Acierto ($solid66Count)") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = ElectricCyan.copy(alpha = 0.16f),
                         selectedLabelColor = ElectricCyan
@@ -337,13 +374,13 @@ fun ValueBetsScreen(
         } else if (filteredBets.isEmpty()) {
             item {
                 EmptyDataNotice(
-                    title = "SIN MERCADOS CON CUOTA ≥ 1.50",
-                    subtitle = "No hay oportunidades de confianza Alta o Media con cuotas decimales reales ≥ 1.50 para este filtro en este momento.",
+                    title = "SIN PICKS > 65% Y CUOTA ≥ 1.50",
+                    subtitle = "No hay mercados razonables con probabilidad estimada superior al 65% y cuota real ≥ 1.50 para este filtro en este momento.",
                     icon = Icons.Filled.AttachMoney
                 )
             }
         } else {
-            if (confirmedHigh.isEmpty() && confirmedMedia.isEmpty()) {
+            if (confirmed.isEmpty()) {
                 item {
                     Text(
                         text = "SIN VALUE BET DETECTADO",
@@ -352,42 +389,27 @@ fun ValueBetsScreen(
                     )
                 }
             } else {
-                if (confirmedHigh.isNotEmpty()) {
-                    item {
-                        ConfidenceSectionHeader(
-                            title = "Value Bets Confirmados — Confianza Alta (${confirmedHigh.size})",
-                            accent = NeonPitchGreen,
-                            icon = Icons.Filled.Verified
-                        )
-                    }
-                    items(confirmedHigh, key = { "alta_${it.matchId}_${it.marketName}_${it.selection}" }) { vb ->
-                        ValueBetCard(opportunity = vb, onLogValueBet = { onLogValueBet(vb) })
-                    }
+                item {
+                    ConfidenceSectionHeader(
+                        title = "Value Bets Confirmados (> 65% • Mayor a Menor) (${confirmed.size})",
+                        accent = NeonPitchGreen,
+                        icon = Icons.Filled.Verified
+                    )
                 }
-
-                if (confirmedMedia.isNotEmpty()) {
-                    item {
-                        ConfidenceSectionHeader(
-                            title = "Value Bets Confirmados — Confianza Media (${confirmedMedia.size})",
-                            accent = ElectricCyan,
-                            icon = Icons.Filled.Speed
-                        )
-                    }
-                    items(confirmedMedia, key = { "media_${it.matchId}_${it.marketName}_${it.selection}" }) { vb ->
-                        ValueBetCard(opportunity = vb, onLogValueBet = { onLogValueBet(vb) })
-                    }
+                items(confirmed, key = { "vb_${it.matchId}_${it.marketName}_${it.selection}" }) { vb ->
+                    ValueBetCard(opportunity = vb, onLogValueBet = { onLogValueBet(vb) })
                 }
             }
 
             if (rejected.isNotEmpty()) {
                 item {
                     Text(
-                        text = "Mercados ≥ 1.50 Evaluados Sin Ventaja EV (${rejected.size})",
+                        text = "Mercados > 65% y ≥ 1.50 Sin Ventaja EV (${rejected.size})",
                         style = MaterialTheme.typography.titleSmall,
                         color = SlateText
                     )
                 }
-                items(rejected.take(12), key = { "rej_${it.confidence.name}_${it.matchId}_${it.marketName}_${it.selection}" }) { vb ->
+                items(rejected.take(12), key = { "rej_${it.matchId}_${it.marketName}_${it.selection}" }) { vb ->
                     ValueBetCard(opportunity = vb, onLogValueBet = { onLogValueBet(vb) })
                 }
             }

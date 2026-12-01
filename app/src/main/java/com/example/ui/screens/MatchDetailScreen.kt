@@ -40,7 +40,8 @@ fun MatchDetailScreen(
     onLogCardForecast: (NextCardForecast) -> Unit,
     onLogRadarPrediction: (RadarPrediction) -> Unit,
     onLogValueBet: (ValueBetOpportunity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLogMarket: (MarketAnalysis) -> Unit = {}
 ) {
     val match = detailState.match
 
@@ -288,6 +289,35 @@ fun MatchDetailScreen(
                     RadarPredictionCard(
                         prediction = pred,
                         onLogPrediction = { onLogRadarPrediction(pred) }
+                    )
+                }
+            }
+
+            // Mercados Analizados (Top 4 ordenados de mayor a menor % de acierto)
+            val topFourMarkets = detailState.markets
+                .sortedByDescending { it.modelProbability }
+                .take(4)
+            item {
+                Text(
+                    text = "Mercados Analizados (Top 4 • Mayor % primero)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = CrispWhite
+                )
+            }
+            if (topFourMarkets.isEmpty()) {
+                item {
+                    EmptyDataNotice(
+                        title = "Sin mercados > 65% disponibles",
+                        subtitle = "No hay mercados razonables con probabilidad estimada superior al 65% y cuota ≥ 1.50 para este encuentro."
+                    )
+                }
+            } else {
+                items(topFourMarkets, key = { "top_${it.matchId}_${it.marketName}_${it.selection}" }) { market ->
+                    MarketAnalysisCard(
+                        market = market,
+                        onLogMarket = { onLogMarket(market) },
+                        onOpenMatch = {},
+                        showOpenMatchButton = false
                     )
                 }
             }

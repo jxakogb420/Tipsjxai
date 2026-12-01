@@ -53,6 +53,58 @@ export const ALL_COMPETITIONS: CompetitionInfo[] = [
     oddsApiSportKey: 'soccer_france_ligue_one'
   },
 
+  // Otras Ligas Top Europeas (Países Bajos, Portugal, Bélgica, Turquía, Escocia)
+  {
+    id: 'ned_1',
+    name: 'Eredivisie',
+    shortName: 'Eredivisie',
+    country: 'Países Bajos',
+    tier: 'TOP_EUROPEAN_LEAGUE',
+    espnSlug: 'ned.1',
+    apiFootballId: 88,
+    oddsApiSportKey: 'soccer_netherlands_eredivisie'
+  },
+  {
+    id: 'por_1',
+    name: 'Primeira Liga',
+    shortName: 'Liga Portugal',
+    country: 'Portugal',
+    tier: 'TOP_EUROPEAN_LEAGUE',
+    espnSlug: 'por.1',
+    apiFootballId: 94,
+    oddsApiSportKey: 'soccer_portugal_primeira_liga'
+  },
+  {
+    id: 'bel_1',
+    name: 'Belgian Pro League',
+    shortName: 'Pro League',
+    country: 'Bélgica',
+    tier: 'TOP_EUROPEAN_LEAGUE',
+    espnSlug: 'bel.1',
+    apiFootballId: 144,
+    oddsApiSportKey: 'soccer_belgium_first_div'
+  },
+  {
+    id: 'tur_1',
+    name: 'Süper Lig',
+    shortName: 'Süper Lig',
+    country: 'Turquía',
+    tier: 'TOP_EUROPEAN_LEAGUE',
+    espnSlug: 'tur.1',
+    apiFootballId: 203,
+    oddsApiSportKey: 'soccer_turkey_super_league'
+  },
+  {
+    id: 'sco_1',
+    name: 'Scottish Premiership',
+    shortName: 'Premiership',
+    country: 'Escocia',
+    tier: 'TOP_EUROPEAN_LEAGUE',
+    espnSlug: 'sco.1',
+    apiFootballId: 179,
+    oddsApiSportKey: 'soccer_spl'
+  },
+
   // Copas Domésticas y Supercopas
   {
     id: 'eng_fa',
@@ -131,6 +183,17 @@ export const ALL_COMPETITIONS: CompetitionInfo[] = [
     oddsApiSportKey: null,
     isKnockoutDefault: true
   },
+  {
+    id: 'ned_cup',
+    name: 'KNVB Beker (Copa Holanda)',
+    shortName: 'KNVB Beker',
+    country: 'Países Bajos',
+    tier: 'DOMESTIC_CUP',
+    espnSlug: 'ned.cup',
+    apiFootballId: 90,
+    oddsApiSportKey: null,
+    isKnockoutDefault: true
+  },
 
   // Competiciones Europeas UEFA
   {
@@ -173,6 +236,92 @@ export const ALL_COMPETITIONS: CompetitionInfo[] = [
     apiFootballId: 531,
     oddsApiSportKey: null,
     isKnockoutDefault: true
+  },
+
+  // Principales Copas Internacionales (Libertadores, Sudamericana, Concacaf, Mundial de Clubes)
+  {
+    id: 'conmebol_lib',
+    name: 'CONMEBOL Libertadores',
+    shortName: 'Libertadores',
+    country: 'Sudamérica',
+    tier: 'INTERNATIONAL_CUP',
+    espnSlug: 'conmebol.libertadores',
+    apiFootballId: 13,
+    oddsApiSportKey: 'soccer_conmebol_copa_libertadores'
+  },
+  {
+    id: 'conmebol_sud',
+    name: 'CONMEBOL Sudamericana',
+    shortName: 'Sudamericana',
+    country: 'Sudamérica',
+    tier: 'INTERNATIONAL_CUP',
+    espnSlug: 'conmebol.sudamericana',
+    apiFootballId: 11,
+    oddsApiSportKey: 'soccer_conmebol_copa_sudamericana'
+  },
+  {
+    id: 'concacaf_champions',
+    name: 'Concacaf Champions Cup',
+    shortName: 'Concacaf Cup',
+    country: 'Internacional',
+    tier: 'INTERNATIONAL_CUP',
+    espnSlug: 'concacaf.champions',
+    apiFootballId: 16,
+    oddsApiSportKey: null,
+    isKnockoutDefault: true
+  },
+  {
+    id: 'fifa_cwc',
+    name: 'Mundial de Clubes FIFA',
+    shortName: 'Mundial Clubes',
+    country: 'Internacional',
+    tier: 'INTERNATIONAL_CUP',
+    espnSlug: 'fifa.cwc',
+    apiFootballId: 15,
+    oddsApiSportKey: null,
+    isKnockoutDefault: true
+  },
+
+  // Ligas Top de América
+  {
+    id: 'bra_1',
+    name: 'Brasileirão Série A',
+    shortName: 'Brasileirão',
+    country: 'Brasil',
+    tier: 'AMERICAS_LEAGUE',
+    espnSlug: 'bra.1',
+    apiFootballId: 71,
+    oddsApiSportKey: 'soccer_brazil_campeonato'
+  },
+  {
+    id: 'arg_1',
+    name: 'Liga Profesional Argentina',
+    shortName: 'Liga Argentina',
+    country: 'Argentina',
+    tier: 'AMERICAS_LEAGUE',
+    espnSlug: 'arg.1',
+    apiFootballId: 128,
+    oddsApiSportKey: 'soccer_argentina_primera_division'
+  },
+  {
+    id: 'mex_1',
+    name: 'Liga MX',
+    shortName: 'Liga MX',
+    country: 'México',
+    tier: 'AMERICAS_LEAGUE',
+    espnSlug: 'mex.1',
+    apiFootballId: 262,
+    oddsApiSportKey: 'soccer_mexico_ligamx'
+  },
+  {
+    id: 'usa_1',
+    name: 'Major League Soccer (MLS)',
+    shortName: 'MLS',
+    country: 'EE. UU.',
+    tier: 'AMERICAS_LEAGUE',
+    espnSlug: 'usa.1',
+    apiFootballId: 253,
+    oddsApiSportKey: 'soccer_usa_mls'
   },
 
   // Fútbol Chileno
@@ -227,6 +376,17 @@ export const COUNTRIES = [
   'Italia',
   'Alemania',
   'Francia',
+  'Países Bajos',
+  'Portugal',
+  'Bélgica',
+  'Turquía',
+  'Escocia',
   'Europa',
+  'Sudamérica',
+  'Internacional',
+  'Brasil',
+  'Argentina',
+  'México',
+  'EE. UU.',
   'Chile'
 ];

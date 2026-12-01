@@ -28,6 +28,7 @@ import com.example.R
 import com.example.data.firebase.TrackedMatch
 import com.example.data.remote.DateWindowFilter
 import com.example.data.remote.FeedDiagnostics
+import com.example.domain.engine.StatisticalPredictionEngine
 import com.example.domain.model.*
 import com.example.ui.FirestoreStreamState
 import com.example.ui.MatchFilters
@@ -59,6 +60,11 @@ fun DashboardScreen(
     val confirmedVbs = remember(valueBets) { valueBets.count { it.isConfirmedValueBet } }
     val pinnedIds = remember(trackedMatchesState) {
         (trackedMatchesState as? FirestoreStreamState.Success)?.data?.map { it.matchId }?.toSet() ?: emptySet()
+    }
+    val highHitRadarPicks = remember(radarPredictions) {
+        radarPredictions
+            .filter { StatisticalPredictionEngine.isAboveMinHitRate(it.probability) }
+            .sortedByDescending { it.probability }
     }
 
     LazyColumn(
@@ -106,7 +112,7 @@ fun DashboardScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "20 competiciones • Modelos Poisson y Logísticos en vivo",
+                        text = "${CompetitionCatalog.allCompetitions.size} competiciones • Modelos Poisson y Logísticos en vivo",
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateText
                     )
@@ -202,23 +208,23 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Radar Predictivo Destacado", style = MaterialTheme.typography.titleMedium, color = CrispWhite)
+                Text("Picks en Vivo (> 65% Acierto)", style = MaterialTheme.typography.titleMedium, color = CrispWhite)
                 TextButton(onClick = { onNavigateToRoute("radar") }) {
                     Text("Ver todo", color = NeonPitchGreen)
                 }
             }
         }
 
-        if (radarPredictions.isEmpty()) {
+        if (highHitRadarPicks.isEmpty()) {
             item {
                 EmptyDataNotice(
-                    title = "Sin partidos en directo en este instante",
-                    subtitle = diagnostics.statusDetail,
+                    title = if (radarPredictions.isEmpty()) "Sin partidos en directo en este instante" else "Sin picks > 65% de acierto en vivo",
+                    subtitle = if (radarPredictions.isEmpty()) diagnostics.statusDetail else "El motor espera situaciones con probabilidad superior al 65%.",
                     icon = Icons.Filled.Radar
                 )
             }
         } else {
-            items(radarPredictions.take(3), key = { "${it.matchId}_${it.eventType}" }) { pred ->
+            items(highHitRadarPicks.take(3), key = { "${it.matchId}_${it.eventType}" }) { pred ->
                 RadarPredictionCard(
                     prediction = pred,
                     onLogPrediction = { onLogPrediction(pred) }
@@ -378,7 +384,8 @@ fun LiveMatchesScreen(
                     AssistChip(
                         onClick = { showCompDialog = true },
                         label = {
-                            val name = filters.selectedCompetitionId?.let { CompetitionCatalog.byId(it)?.shortName } ?: "Todas (20)"
+                            val name = filters.selectedCompetitionId?.let { CompetitionCatalog.byId(it)?.shortName }
+                                ?: "Todas (${CompetitionCatalog.allCompetitions.size})"
                             Text("Competición: $name")
                         },
                         leadingIcon = { Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = NeonPitchGreen, modifier = Modifier.size(16.dp)) }
@@ -427,7 +434,7 @@ fun LiveMatchesScreen(
         AlertDialog(
             onDismissRequest = { showCompDialog = false },
             containerColor = TacticalCard,
-            title = { Text("Seleccionar Competición (20)", color = CrispWhite) },
+            title = { Text("Seleccionar Competición (${CompetitionCatalog.allCompetitions.size})", color = CrispWhite) },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
                     item {

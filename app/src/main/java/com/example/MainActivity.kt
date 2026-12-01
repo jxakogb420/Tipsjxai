@@ -635,6 +635,7 @@ fun RadarAuthenticatedRoot(
                             onRequestGeminiInsight = viewModel::requestGeminiInsight,
                             onLogCardForecast = viewModel::logNextCardForecast,
                             onLogRadarPrediction = viewModel::logRadarPrediction,
+                            onLogMarket = { viewModel.logMarketPrediction(it) },
                             onLogValueBet = { vb ->
                                 val pseudoMarket = com.example.domain.model.MarketAnalysis(
                                     matchId = vb.matchId,

@@ -1,7 +1,10 @@
 export type CompetitionTier =
   | 'BIG_FIVE_LEAGUE'
+  | 'TOP_EUROPEAN_LEAGUE'
   | 'DOMESTIC_CUP'
   | 'EUROPEAN_CLUB'
+  | 'INTERNATIONAL_CUP'
+  | 'AMERICAS_LEAGUE'
   | 'CHILEAN_FOOTBALL';
 
 export interface CompetitionInfo {

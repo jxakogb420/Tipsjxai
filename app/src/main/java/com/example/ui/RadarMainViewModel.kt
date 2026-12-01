@@ -430,6 +430,7 @@ class RadarMainViewModel(
                     (it.realDecimalOdds == null || it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS)
             }
             .sortedByDescending { it.modelProbability }
+            .take(4)
         val valueBets = StatisticalPredictionEngine.detectValueBets(match, eligibleMarkets)
             .filter {
                 it.confidence != ConfidenceLevel.BAJA &&

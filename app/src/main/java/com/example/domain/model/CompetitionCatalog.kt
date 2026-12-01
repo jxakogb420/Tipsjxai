@@ -2,8 +2,11 @@ package com.example.domain.model
 
 enum class CompetitionTier {
     BIG_FIVE_LEAGUE,
+    TOP_EUROPEAN_LEAGUE,
     DOMESTIC_CUP,
     EUROPEAN_CLUB,
+    INTERNATIONAL_CUP,
+    AMERICAS_LEAGUE,
     CHILEAN_FOOTBALL
 }
 
@@ -71,6 +74,58 @@ object CompetitionCatalog {
             espnSlug = "fra.1",
             apiFootballId = 61,
             oddsApiSportKey = "soccer_france_ligue_one"
+        ),
+
+        // Otras Ligas Top Europeas (Países Bajos, Portugal, Bélgica, Turquía, Escocia)
+        CompetitionInfo(
+            id = "ned_1",
+            name = "Eredivisie",
+            shortName = "Eredivisie",
+            country = "Países Bajos",
+            tier = CompetitionTier.TOP_EUROPEAN_LEAGUE,
+            espnSlug = "ned.1",
+            apiFootballId = 88,
+            oddsApiSportKey = "soccer_netherlands_eredivisie"
+        ),
+        CompetitionInfo(
+            id = "por_1",
+            name = "Primeira Liga",
+            shortName = "Liga Portugal",
+            country = "Portugal",
+            tier = CompetitionTier.TOP_EUROPEAN_LEAGUE,
+            espnSlug = "por.1",
+            apiFootballId = 94,
+            oddsApiSportKey = "soccer_portugal_primeira_liga"
+        ),
+        CompetitionInfo(
+            id = "bel_1",
+            name = "Belgian Pro League",
+            shortName = "Pro League",
+            country = "Bélgica",
+            tier = CompetitionTier.TOP_EUROPEAN_LEAGUE,
+            espnSlug = "bel.1",
+            apiFootballId = 144,
+            oddsApiSportKey = "soccer_belgium_first_div"
+        ),
+        CompetitionInfo(
+            id = "tur_1",
+            name = "Süper Lig",
+            shortName = "Süper Lig",
+            country = "Turquía",
+            tier = CompetitionTier.TOP_EUROPEAN_LEAGUE,
+            espnSlug = "tur.1",
+            apiFootballId = 203,
+            oddsApiSportKey = "soccer_turkey_super_league"
+        ),
+        CompetitionInfo(
+            id = "sco_1",
+            name = "Scottish Premiership",
+            shortName = "Premiership",
+            country = "Escocia",
+            tier = CompetitionTier.TOP_EUROPEAN_LEAGUE,
+            espnSlug = "sco.1",
+            apiFootballId = 179,
+            oddsApiSportKey = "soccer_spl"
         ),
 
         // Copas Domésticas y Supercopas
@@ -151,6 +206,17 @@ object CompetitionCatalog {
             oddsApiSportKey = null,
             isKnockoutDefault = true
         ),
+        CompetitionInfo(
+            id = "ned_cup",
+            name = "KNVB Beker (Copa Holanda)",
+            shortName = "KNVB Beker",
+            country = "Países Bajos",
+            tier = CompetitionTier.DOMESTIC_CUP,
+            espnSlug = "ned.cup",
+            apiFootballId = 90,
+            oddsApiSportKey = null,
+            isKnockoutDefault = true
+        ),
 
         // Competiciones Europeas UEFA
         CompetitionInfo(
@@ -193,6 +259,92 @@ object CompetitionCatalog {
             apiFootballId = 531,
             oddsApiSportKey = null,
             isKnockoutDefault = true
+        ),
+
+        // Principales Copas Internacionales (Libertadores, Sudamericana, Concacaf, Mundial de Clubes)
+        CompetitionInfo(
+            id = "conmebol_lib",
+            name = "CONMEBOL Libertadores",
+            shortName = "Libertadores",
+            country = "Sudamérica",
+            tier = CompetitionTier.INTERNATIONAL_CUP,
+            espnSlug = "conmebol.libertadores",
+            apiFootballId = 13,
+            oddsApiSportKey = "soccer_conmebol_copa_libertadores"
+        ),
+        CompetitionInfo(
+            id = "conmebol_sud",
+            name = "CONMEBOL Sudamericana",
+            shortName = "Sudamericana",
+            country = "Sudamérica",
+            tier = CompetitionTier.INTERNATIONAL_CUP,
+            espnSlug = "conmebol.sudamericana",
+            apiFootballId = 11,
+            oddsApiSportKey = "soccer_conmebol_copa_sudamericana"
+        ),
+        CompetitionInfo(
+            id = "concacaf_champions",
+            name = "Concacaf Champions Cup",
+            shortName = "Concacaf Cup",
+            country = "Internacional",
+            tier = CompetitionTier.INTERNATIONAL_CUP,
+            espnSlug = "concacaf.champions",
+            apiFootballId = 16,
+            oddsApiSportKey = null,
+            isKnockoutDefault = true
+        ),
+        CompetitionInfo(
+            id = "fifa_cwc",
+            name = "Mundial de Clubes FIFA",
+            shortName = "Mundial Clubes",
+            country = "Internacional",
+            tier = CompetitionTier.INTERNATIONAL_CUP,
+            espnSlug = "fifa.cwc",
+            apiFootballId = 15,
+            oddsApiSportKey = null,
+            isKnockoutDefault = true
+        ),
+
+        // Ligas Top de América
+        CompetitionInfo(
+            id = "bra_1",
+            name = "Brasileirão Série A",
+            shortName = "Brasileirão",
+            country = "Brasil",
+            tier = CompetitionTier.AMERICAS_LEAGUE,
+            espnSlug = "bra.1",
+            apiFootballId = 71,
+            oddsApiSportKey = "soccer_brazil_campeonato"
+        ),
+        CompetitionInfo(
+            id = "arg_1",
+            name = "Liga Profesional Argentina",
+            shortName = "Liga Argentina",
+            country = "Argentina",
+            tier = CompetitionTier.AMERICAS_LEAGUE,
+            espnSlug = "arg.1",
+            apiFootballId = 128,
+            oddsApiSportKey = "soccer_argentina_primera_division"
+        ),
+        CompetitionInfo(
+            id = "mex_1",
+            name = "Liga MX",
+            shortName = "Liga MX",
+            country = "México",
+            tier = CompetitionTier.AMERICAS_LEAGUE,
+            espnSlug = "mex.1",
+            apiFootballId = 262,
+            oddsApiSportKey = "soccer_mexico_ligamx"
+        ),
+        CompetitionInfo(
+            id = "usa_1",
+            name = "Major League Soccer (MLS)",
+            shortName = "MLS",
+            country = "EE. UU.",
+            tier = CompetitionTier.AMERICAS_LEAGUE,
+            espnSlug = "usa.1",
+            apiFootballId = 253,
+            oddsApiSportKey = "soccer_usa_mls"
         ),
 
         // Fútbol Chileno
@@ -241,7 +393,25 @@ object CompetitionCatalog {
     )
 
     val countries: List<String> = listOf(
-        "Todos", "Inglaterra", "España", "Italia", "Alemania", "Francia", "Europa", "Chile"
+        "Todos",
+        "Inglaterra",
+        "España",
+        "Italia",
+        "Alemania",
+        "Francia",
+        "Países Bajos",
+        "Portugal",
+        "Bélgica",
+        "Turquía",
+        "Escocia",
+        "Europa",
+        "Sudamérica",
+        "Internacional",
+        "Brasil",
+        "Argentina",
+        "México",
+        "EE. UU.",
+        "Chile"
     )
 
     fun byId(id: String): CompetitionInfo? = allCompetitions.find { it.id == id }
