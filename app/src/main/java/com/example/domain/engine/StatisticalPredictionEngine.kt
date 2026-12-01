@@ -1816,7 +1816,8 @@ object StatisticalPredictionEngine {
             methodology: String,
             supportingStats: List<String>,
             mainRisks: List<String>,
-            hasEvidence: Boolean
+            hasEvidence: Boolean,
+            radarCategory: ValueRadarCategory
         ) {
             if (!hasEvidence || realOdds == null || realOdds < MIN_MARKET_ODDS) return
             if (!isAboveMinHitRate(modelProb) || conf == ConfidenceLevel.BAJA) return
@@ -1848,41 +1849,52 @@ object StatisticalPredictionEngine {
                 statusLabel = if (confirmed) "VALUE BET CONFIRMADO" else "PICK > 65% SIN EV EXTRA",
                 methodology = methodology,
                 supportingStats = supportingStats,
-                mainRisks = mainRisks
+                mainRisks = mainRisks,
+                radarCategory = radarCategory
             )
         }
 
         fun findMarket(prefix: String, sel: String): MarketAnalysis? =
-            markets.firstOrNull { it.marketName.startsWith(prefix) && it.selection == sel }
+            markets.firstOrNull { it.marketName.startsWith(prefix) && it.selection === sel || (it.marketName.startsWith(prefix) && it.selection == sel) }
 
-        val candidates = listOf(
-            Triple(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(1)") }, "Resultado 1X2", "${match.homeShortName} (1)" to odds.homeWin),
-            Triple(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(X)") }, "Resultado 1X2", "Empate (X)" to odds.draw),
-            Triple(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(2)") }, "Resultado 1X2", "${match.awayShortName} (2)" to odds.awayWin),
-            Triple(findMarket("Más/Menos goles", "Más de 1.5"), "Más/Menos 1.5 Goles", "Más de 1.5" to odds.over15),
-            Triple(findMarket("Más/Menos goles", "Menos de 1.5"), "Más/Menos 1.5 Goles", "Menos de 1.5" to odds.under15),
-            Triple(findMarket("Más/Menos goles", "Más de 2.5"), "Más/Menos 2.5 Goles", "Más de 2.5" to odds.over25),
-            Triple(findMarket("Más/Menos goles", "Menos de 2.5"), "Más/Menos 2.5 Goles", "Menos de 2.5" to odds.under25),
-            Triple(findMarket("Más/Menos goles", "Más de 3.5"), "Más/Menos 3.5 Goles", "Más de 3.5" to odds.over35),
-            Triple(findMarket("Más/Menos goles", "Menos de 3.5"), "Más/Menos 3.5 Goles", "Menos de 3.5" to odds.under35),
-            Triple(findMarket("Ambos equipos marcan", "Sí"), "Ambos Marcan", "Sí" to odds.bttsYes),
-            Triple(findMarket("Ambos equipos marcan", "No"), "Ambos Marcan", "No" to odds.bttsNo),
-            Triple(findMarket("Total de córners", "Más de 9.5"), "Córners 9.5", "Más de 9.5" to odds.cornersOver95),
-            Triple(findMarket("Total de córners", "Menos de 9.5"), "Córners 9.5", "Menos de 9.5" to odds.cornersUnder95)
+        data class ValueCandidate(
+            val market: MarketAnalysis?,
+            val label: String,
+            val selection: String,
+            val realOdds: Double?,
+            val radarCategory: ValueRadarCategory
         )
 
-        candidates.forEach { (market, label, selAndOdds) ->
+        val candidates = listOf(
+            ValueCandidate(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(1)") }, "Resultado 1X2", "${match.homeShortName} (1)", odds.homeWin, ValueRadarCategory.DOUBLE_CHANCE),
+            ValueCandidate(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(X)") }, "Resultado 1X2", "Empate (X)", odds.draw, ValueRadarCategory.DOUBLE_CHANCE),
+            ValueCandidate(markets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(2)") }, "Resultado 1X2", "${match.awayShortName} (2)", odds.awayWin, ValueRadarCategory.DOUBLE_CHANCE),
+            ValueCandidate(findMarket("Más/Menos goles", "Más de 1.5"), "Más/Menos 1.5 Goles", "Más de 1.5", odds.over15, ValueRadarCategory.GOALS),
+            ValueCandidate(findMarket("Más/Menos goles", "Menos de 1.5"), "Más/Menos 1.5 Goles", "Menos de 1.5", odds.under15, ValueRadarCategory.GOALS),
+            ValueCandidate(findMarket("Más/Menos goles", "Más de 2.5"), "Más/Menos 2.5 Goles", "Más de 2.5", odds.over25, ValueRadarCategory.GOALS),
+            ValueCandidate(findMarket("Más/Menos goles", "Menos de 2.5"), "Más/Menos 2.5 Goles", "Menos de 2.5", odds.under25, ValueRadarCategory.GOALS),
+            ValueCandidate(findMarket("Más/Menos goles", "Más de 3.5"), "Más/Menos 3.5 Goles", "Más de 3.5", odds.over35, ValueRadarCategory.GOALS),
+            ValueCandidate(findMarket("Más/Menos goles", "Menos de 3.5"), "Más/Menos 3.5 Goles", "Menos de 3.5", odds.under35, ValueRadarCategory.GOALS),
+            ValueCandidate(findMarket("Ambos equipos marcan", "Sí"), "Ambos Marcan", "Sí", odds.bttsYes, ValueRadarCategory.GOALS),
+            ValueCandidate(findMarket("Ambos equipos marcan", "No"), "Ambos Marcan", "No", odds.bttsNo, ValueRadarCategory.GOALS),
+            ValueCandidate(findMarket("Total de córners", "Más de 9.5"), "Córners 9.5", "Más de 9.5", odds.cornersOver95, ValueRadarCategory.CORNERS),
+            ValueCandidate(findMarket("Total de córners", "Menos de 9.5"), "Córners 9.5", "Menos de 9.5", odds.cornersUnder95, ValueRadarCategory.CORNERS)
+        )
+
+        candidates.forEach { c ->
+            val market = c.market
             if (market != null) {
                 evaluate(
-                    marketName = label,
-                    selection = selAndOdds.first,
-                    realOdds = selAndOdds.second,
+                    marketName = c.label,
+                    selection = c.selection,
+                    realOdds = c.realOdds,
                     modelProb = market.modelProbability,
                     conf = market.confidence,
                     methodology = market.methodology,
                     supportingStats = market.statisticalDrivers,
                     mainRisks = market.mainRisks,
-                    hasEvidence = market.hasIndividualEvidence
+                    hasEvidence = market.hasIndividualEvidence,
+                    radarCategory = c.radarCategory
                 )
             }
         }
@@ -1892,6 +1904,326 @@ object StatisticalPredictionEngine {
                 .thenByDescending { it.expectedValue }
                 .thenByDescending { it.modelProbability }
         )
+    }
+
+    /**
+     * Selección exclusiva para la sección PICKS IA.
+     * Solo incluye picks con evidencia estadística individual, > 65% estimado,
+     * y si existen cuotas reales para ese mercado exige cuota >= 1.50 y EV >= 0.
+     */
+    fun selectPicksIa(
+        matches: List<MatchSnapshot>,
+        historiesByMatchId: Map<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>>,
+        maxPerMatch: Int = 3
+    ): List<MarketAnalysis> {
+        return matches
+            .filter { it.status != MatchStatus.FINISHED && it.status != MatchStatus.POSTPONED }
+            .sortedBy { if (it.status == MatchStatus.LIVE || it.status == MatchStatus.HALFTIME) 0 else 1 }
+            .take(40)
+            .flatMap { m ->
+                val pair = historiesByMatchId[m.id]
+                val raw = analyzeMarkets(m, pair?.first, pair?.second)
+                selectSmartMatchPicks(raw, maxPicks = maxPerMatch)
+            }
+            .filter { pick ->
+                val odds = pick.realDecimalOdds
+                val ev = pick.expectedValue
+                if (odds != null) {
+                    odds >= MIN_MARKET_ODDS && (ev == null || ev >= 0.0)
+                } else {
+                    true
+                }
+            }
+            .sortedWith(
+                compareByDescending<MarketAnalysis> { (it.expectedValue ?: -1.0) >= MIN_VALUE_BET_EV }
+                    .thenByDescending { it.edgePointsPct ?: -100.0 }
+                    .thenByDescending { it.modelProbability }
+            )
+    }
+
+    /**
+     * Radar de Valor ordenado estrictamente de mayor a menor ventaja matemática (edge).
+     * Evalúa únicamente oportunidades respaldadas por datos reales y cuotas reales de casas.
+     */
+    fun buildRadarDeValor(
+        matches: List<MatchSnapshot>,
+        historiesByMatchId: Map<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>>
+    ): List<ValueBetOpportunity> {
+        val opportunities = mutableListOf<ValueBetOpportunity>()
+
+        for (match in matches) {
+            if (match.status == MatchStatus.FINISHED || match.status == MatchStatus.POSTPONED) continue
+            val odds = match.odds ?: continue
+            val pair = historiesByMatchId[match.id]
+            val rawMarkets = analyzeMarkets(match, pair?.first, pair?.second)
+                .filter { it.hasIndividualEvidence && it.confidence != ConfidenceLevel.BAJA }
+
+            val matchTitle = "${match.homeShortName} vs ${match.awayShortName}"
+            val compName = match.competition.name
+
+            // Evaluar mercados con cuota real directa en MatchSnapshot.odds (sin inventar cuotas)
+            fun checkRealMarket(
+                market: MarketAnalysis?,
+                label: String,
+                selection: String,
+                realOdds: Double?,
+                cat: ValueRadarCategory
+            ) {
+                if (market == null || realOdds == null || realOdds < MIN_MARKET_ODDS) return
+                val implied = 1.0 / realOdds
+                val edge = market.modelProbability - implied
+                val ev = (market.modelProbability * realOdds) - 1.0
+                val safetyMargin = if (market.confidence == ConfidenceLevel.ALTA) 0.03 else 0.05
+                if (edge < 0.02 || ev < MIN_VALUE_BET_EV) return
+                opportunities += ValueBetOpportunity(
+                    matchId = match.id,
+                    matchTitle = matchTitle,
+                    competitionName = compName,
+                    marketName = label,
+                    selection = selection,
+                    bookmaker = odds.bookmakerName,
+                    oddsUpdatedAtMs = odds.updatedAtEpochMs,
+                    realDecimalOdds = realOdds,
+                    impliedProbability = implied,
+                    modelProbability = market.modelProbability,
+                    probabilityDifference = edge,
+                    expectedValue = ev,
+                    safetyMargin = safetyMargin,
+                    confidence = market.confidence,
+                    isConfirmedValueBet = true,
+                    statusLabel = "EDGE +${"%.1f".format(edge * 100)} pp",
+                    methodology = market.methodology,
+                    supportingStats = market.statisticalDrivers,
+                    mainRisks = market.mainRisks,
+                    radarCategory = cat
+                )
+            }
+
+            fun findM(prefix: String, sel: String) =
+                rawMarkets.firstOrNull { it.marketName.startsWith(prefix) && it.selection == sel }
+
+            checkRealMarket(
+                rawMarkets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(1)") },
+                "Resultado 1X2", "${match.homeShortName} (1)", odds.homeWin, ValueRadarCategory.DOUBLE_CHANCE
+            )
+            checkRealMarket(
+                rawMarkets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(X)") },
+                "Resultado 1X2", "Empate (X)", odds.draw, ValueRadarCategory.DOUBLE_CHANCE
+            )
+            checkRealMarket(
+                rawMarkets.firstOrNull { it.marketName == "Resultado del partido (1X2)" && it.selection.endsWith("(2)") },
+                "Resultado 1X2", "${match.awayShortName} (2)", odds.awayWin, ValueRadarCategory.DOUBLE_CHANCE
+            )
+            checkRealMarket(findM("Más/Menos goles", "Más de 1.5"), "Más/Menos 1.5 Goles", "Más de 1.5", odds.over15, ValueRadarCategory.GOALS)
+            checkRealMarket(findM("Más/Menos goles", "Menos de 1.5"), "Más/Menos 1.5 Goles", "Menos de 1.5", odds.under15, ValueRadarCategory.GOALS)
+            checkRealMarket(findM("Más/Menos goles", "Más de 2.5"), "Más/Menos 2.5 Goles", "Más de 2.5", odds.over25, ValueRadarCategory.GOALS)
+            checkRealMarket(findM("Más/Menos goles", "Menos de 2.5"), "Más/Menos 2.5 Goles", "Menos de 2.5", odds.under25, ValueRadarCategory.GOALS)
+            checkRealMarket(findM("Más/Menos goles", "Más de 3.5"), "Más/Menos 3.5 Goles", "Más de 3.5", odds.over35, ValueRadarCategory.GOALS)
+            checkRealMarket(findM("Más/Menos goles", "Menos de 3.5"), "Más/Menos 3.5 Goles", "Menos de 3.5", odds.under35, ValueRadarCategory.GOALS)
+            checkRealMarket(findM("Ambos equipos marcan", "Sí"), "Ambos Marcan", "Sí", odds.bttsYes, ValueRadarCategory.GOALS)
+            checkRealMarket(findM("Ambos equipos marcan", "No"), "Ambos Marcan", "No", odds.bttsNo, ValueRadarCategory.GOALS)
+            checkRealMarket(findM("Total de córners", "Más de 9.5"), "Córners 9.5", "Más de 9.5", odds.cornersOver95, ValueRadarCategory.CORNERS)
+            checkRealMarket(findM("Total de córners", "Menos de 9.5"), "Córners 9.5", "Menos de 9.5", odds.cornersUnder95, ValueRadarCategory.CORNERS)
+        }
+
+        return opportunities.sortedWith(
+            compareByDescending<ValueBetOpportunity> { it.probabilityDifference }
+                .thenByDescending { it.expectedValue }
+                .thenByDescending { it.modelProbability }
+        )
+    }
+
+    /**
+     * Ranking diario TOP 10 de tendencias estadísticas entre todos los equipos activos.
+     * Garantiza estrictamente que cada equipo aparezca una sola vez con su tendencia más sólida.
+     */
+    fun computeTop10TeamTrends(
+        matches: List<MatchSnapshot>,
+        historiesByMatchId: Map<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>>
+    ): List<DailyTeamTrend> {
+        val bestByTeamId = linkedMapOf<String, DailyTeamTrend>()
+
+        fun considerCandidate(candidate: DailyTeamTrend) {
+            val prev = bestByTeamId[candidate.teamId]
+            if (prev == null || candidate.strengthScore > prev.strengthScore) {
+                bestByTeamId[candidate.teamId] = candidate
+            }
+        }
+
+        for (match in matches) {
+            if (match.status == MatchStatus.FINISHED || match.status == MatchStatus.POSTPONED) continue
+            val pair = historiesByMatchId[match.id] ?: continue
+            val matchTitle = "${match.homeShortName} vs ${match.awayShortName}"
+            val compName = match.competition.name
+
+            listOf(
+                Triple(match.homeTeamId, pair.first, true),
+                Triple(match.awayTeamId, pair.second, false)
+            ).forEach { (teamId, profile, isHomeInMatch) ->
+                if (profile == null || profile.sampleSize < 3) return@forEach
+                val n = profile.sampleSize
+
+                // 1. Tendencia de córners
+                profile.avgCorners?.let { avgC ->
+                    if (avgC >= 5.5) {
+                        val score = ((avgC - 4.7) / 1.4).coerceIn(0.1, 3.0) + (n.coerceAtMost(10) * 0.04)
+                        considerCandidate(
+                            DailyTeamTrend(
+                                teamId = teamId,
+                                teamName = profile.teamName,
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = TeamTrendCategory.CORNERS,
+                                headline = "Alto volumen de córners a favor",
+                                metricValue = "${formatRate(avgC)} / p",
+                                contextDetail = "Promedio verificado en sus últimos $n partidos oficiales",
+                                sampleSize = n,
+                                strengthScore = score
+                            )
+                        )
+                    }
+                }
+
+                // 2. Tendencia de 1er tiempo (córners 1T)
+                profile.avgCornersFirstHalf?.let { c1h ->
+                    if (c1h >= 2.6) {
+                        val score = ((c1h - 2.1) / 0.8).coerceIn(0.1, 2.9) + (n.coerceAtMost(10) * 0.04)
+                        considerCandidate(
+                            DailyTeamTrend(
+                                teamId = teamId,
+                                teamName = profile.teamName,
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = TeamTrendCategory.FIRST_HALF,
+                                headline = "Presión temprana de córners en 1T",
+                                metricValue = "${formatRate(c1h)} (1T)",
+                                contextDetail = "Producción sostenida en primeras mitades ($n PJ)",
+                                sampleSize = n,
+                                strengthScore = score
+                            )
+                        )
+                    }
+                }
+
+                // 3. Tendencia de goles (ataque propio o partidos abiertos)
+                val totalGoalTempo = profile.avgGoalsFor + profile.avgGoalsAgainst
+                if (profile.avgGoalsFor >= 1.85) {
+                    val score = ((profile.avgGoalsFor - 1.35) / 0.65).coerceIn(0.1, 3.0) + (n.coerceAtMost(10) * 0.04)
+                    considerCandidate(
+                        DailyTeamTrend(
+                            teamId = teamId,
+                            teamName = profile.teamName,
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = TeamTrendCategory.GOALS,
+                            headline = "Producción ofensiva destacada",
+                            metricValue = "${formatRate(profile.avgGoalsFor)} GF/p",
+                            contextDetail = "Encaja ${formatRate(profile.avgGoalsAgainst)} GC/p en $n partidos",
+                            sampleSize = n,
+                            strengthScore = score
+                        )
+                    )
+                } else if (totalGoalTempo >= 3.15) {
+                    val score = ((totalGoalTempo - 2.55) / 0.75).coerceIn(0.1, 2.8) + (n.coerceAtMost(10) * 0.04)
+                    considerCandidate(
+                        DailyTeamTrend(
+                            teamId = teamId,
+                            teamName = profile.teamName,
+                            matchId = match.id,
+                            matchTitle = matchTitle,
+                            competitionName = compName,
+                            category = TeamTrendCategory.GOALS,
+                            headline = "Partidos de alta frecuencia goleadora",
+                            metricValue = "${formatRate(totalGoalTempo)} goles/p",
+                            contextDetail = "${formatRate(profile.avgGoalsFor)} GF + ${formatRate(profile.avgGoalsAgainst)} GC ($n PJ)",
+                            sampleSize = n,
+                            strengthScore = score
+                        )
+                    )
+                }
+
+                // 4. Tendencia de tarjetas
+                profile.avgCards?.let { avgCd ->
+                    if (avgCd >= 2.4) {
+                        val score = ((avgCd - 1.85) / 0.7).coerceIn(0.1, 2.85) + (n.coerceAtMost(10) * 0.04)
+                        considerCandidate(
+                            DailyTeamTrend(
+                                teamId = teamId,
+                                teamName = profile.teamName,
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = TeamTrendCategory.CARDS,
+                                headline = "Alta carga disciplinaria",
+                                metricValue = "${formatRate(avgCd)} tarj/p",
+                                contextDetail = "Promedio disciplinario propio en muestra real ($n PJ)",
+                                sampleSize = n,
+                                strengthScore = score
+                            )
+                        )
+                    }
+                }
+
+                // 5. Rendimiento reciente (últimos 5 partidos)
+                if (profile.matches.size >= 4) {
+                    val recent = profile.matches.take(5)
+                    val wins = recent.count { it.goalsFor > it.goalsAgainst }
+                    val draws = recent.count { it.goalsFor == it.goalsAgainst }
+                    val ppg = (wins * 3 + draws).toDouble() / recent.size.toDouble()
+                    if (ppg >= 2.15) {
+                        val score = ((ppg - 1.45) / 0.65).coerceIn(0.1, 2.95) + (recent.size * 0.05)
+                        considerCandidate(
+                            DailyTeamTrend(
+                                teamId = teamId,
+                                teamName = profile.teamName,
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = TeamTrendCategory.RECENT_FORM,
+                                headline = "Racha sobresaliente últimos ${recent.size}P",
+                                metricValue = "${formatRate(ppg)} pts/p",
+                                contextDetail = "$wins victorias y $draws empates en sus últimos ${recent.size} partidos",
+                                sampleSize = recent.size,
+                                strengthScore = score
+                            )
+                        )
+                    }
+                }
+
+                // 6. Diferencia Local vs Visitante
+                val hAvg = profile.homeAvgGoalsFor
+                val aAvg = profile.awayAvgGoalsFor
+                if (hAvg != null && aAvg != null) {
+                    val delta = abs(hAvg - aAvg)
+                    val venueRelevant = (isHomeInMatch && hAvg > aAvg) || (!isHomeInMatch && aAvg > hAvg)
+                    if (delta >= 0.75 && venueRelevant) {
+                        val score = ((delta - 0.35) / 0.65).coerceIn(0.1, 2.75) + (n.coerceAtMost(10) * 0.03)
+                        considerCandidate(
+                            DailyTeamTrend(
+                                teamId = teamId,
+                                teamName = profile.teamName,
+                                matchId = match.id,
+                                matchTitle = matchTitle,
+                                competitionName = compName,
+                                category = TeamTrendCategory.HOME_AWAY_SPLIT,
+                                headline = if (isHomeInMatch) "Fuerte diferencial jugando de local" else "Rendimiento ofensivo superior de visita",
+                                metricValue = "${formatRate(hAvg)} L / ${formatRate(aAvg)} V",
+                                contextDetail = "Goles a favor por condición ($n PJ totales)",
+                                sampleSize = n,
+                                strengthScore = score
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        return bestByTeamId.values
+            .sortedByDescending { it.strengthScore }
+            .take(10)
     }
 
     /**

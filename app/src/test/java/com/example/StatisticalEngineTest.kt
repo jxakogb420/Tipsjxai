@@ -471,6 +471,247 @@ class StatisticalEngineTest {
         assertEquals(2.00, parsed.under25!!, 0.02)
     }
 
+    @Test
+    fun `selectPicksIa excludes negative EV picks and returns empty without evidence`() {
+        val eng = CompetitionCatalog.byId("eng_1")!!
+        val blank = makeMatch("blank_p", eng, MatchStatus.SCHEDULED, 0, "Alpha", "Beta")
+        assertTrue(StatisticalPredictionEngine.selectPicksIa(listOf(blank), emptyMap()).isEmpty())
+
+        val domH = hist("dom_h", "Arsenal", avgGf = 2.6, avgGa = 0.7, last5Gf = 2.8, homeGf = 2.9, sampleSize = 10)
+        val weakA = hist("weak_a", "Southampton", avgGf = 0.6, avgGa = 2.4, last5Gf = 0.5, awayGf = 0.5, sampleSize = 10)
+        val backedMatch = makeMatch("backed_1", eng, MatchStatus.SCHEDULED, 0, "Arsenal", "Southampton")
+            .copy(
+                odds = BookmakerOdds(
+                    bookmakerName = "TestBook",
+                    sourceName = "The Odds API v4",
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                    homeWin = 1.60,
+                    draw = 4.20,
+                    awayWin = 6.10,
+                    over25 = 1.55,
+                    under25 = 2.40
+                )
+            )
+
+        val picks = StatisticalPredictionEngine.selectPicksIa(
+            matches = listOf(blank, backedMatch),
+            historiesByMatchId = mapOf("backed_1" to (domH to weakA))
+        )
+        assertTrue(picks.isNotEmpty())
+        assertTrue(picks.none { it.realDecimalOdds != null && (it.expectedValue ?: 0.0) < 0.0 })
+    }
+
+    @Test
+    fun `buildRadarDeValor sorts strictly descending by edge and ignores matches without odds`() {
+        val eng = CompetitionCatalog.byId("eng_1")!!
+        val noOdds = makeMatch("no_odds", eng, MatchStatus.LIVE, 50, "A", "B", 1, 0,
+            statsHome = TeamStats(shotsTotal = 14, shotsOnTarget = 7, cornersTotal = 7)
+        )
+        val withOdds = makeMatch("with_odds", eng, MatchStatus.LIVE, 55, "Arsenal", "Chelsea", 1, 1,
+            statsHome = TeamStats(possessionPct = 62, shotsTotal = 16, shotsOnTarget = 8, cornersTotal = 7),
+            statsAway = TeamStats(possessionPct = 38, shotsTotal = 10, shotsOnTarget = 5, cornersTotal = 4)
+        ).copy(
+            odds = BookmakerOdds(
+                bookmakerName = "TestBook",
+                sourceName = "The Odds API v4",
+                updatedAtEpochMs = System.currentTimeMillis(),
+                homeWin = 3.10,
+                draw = 3.30,
+                awayWin = 2.80,
+                over25 = 1.75,
+                under25 = 2.20,
+                bttsYes = 1.68,
+                bttsNo = 2.25
+            )
+        )
+
+        val radar = StatisticalPredictionEngine.buildRadarDeValor(
+            matches = listOf(noOdds, withOdds),
+            historiesByMatchId = emptyMap()
+        )
+        assertTrue(radar.none { it.matchId == "no_odds" })
+        assertTrue(radar.isNotEmpty())
+        for (i in 0 until radar.size - 1) {
+            assertTrue(
+                "Radar de Valor must be sorted descending by probabilityDifference (edge)",
+                radar[i].probabilityDifference >= radar[i + 1].probabilityDifference
+            )
+        }
+    }
+
+    @Test
+    fun `computeTop10TeamTrends emits each team at most once ignores sampleSize under 3 and caps at 10`() {
+        val eng = CompetitionCatalog.byId("eng_1")!!
+        val matches = (1..8).map { idx ->
+            makeMatch("top_m_$idx", eng, MatchStatus.SCHEDULED, 0, "HomeTeam$idx", "AwayTeam$idx")
+        }
+        val histories = buildMap<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>> {
+            matches.forEachIndexed { idx, m ->
+                val i = idx + 1
+                // Team 1 has sampleSize = 2 -> must be ignored
+                val hSample = if (i == 1) 2 else 8
+                val h = hist("top_m_${i}_h", "HomeTeam$i", avgGf = 2.2 + i * 0.05, avgGa = 0.9, avgCorners = 6.5, sampleSize = hSample)
+                val a = hist("top_m_${i}_a", "AwayTeam$i", avgGf = 2.0 + i * 0.05, avgGa = 1.4, avgCorners = 6.2, sampleSize = 7)
+                put(m.id, h to a)
+            }
+            // Add a duplicate reference to HomeTeam2 in another match to ensure uniqueness
+        } + mapOf(
+            "dup_match" to (
+                hist("top_m_2_h", "HomeTeam2", avgGf = 2.9, avgGa = 0.6, avgCorners = 8.1, sampleSize = 10) to null
+            )
+        )
+        val allMatches = matches + makeMatch("dup_match", eng, MatchStatus.SCHEDULED, 0, "HomeTeam2", "ExtraTeam")
+            .copy(homeTeamId = "top_m_2_h")
+
+        val trends = StatisticalPredictionEngine.computeTop10TeamTrends(allMatches, histories)
+        assertTrue(trends.size <= 10)
+        assertTrue("Team with sampleSize < 3 must be excluded", trends.none { it.teamId == "top_m_1_h" })
+        assertEquals(
+            "Each team must appear at most once in Top 10",
+            trends.map { it.teamId }.size,
+            trends.map { it.teamId }.toSet().size
+        )
+    }
+
+    @Test
+    fun `unconfirmed referee applies zero card boost and reports missing referee explicitly`() {
+        val neutralComp = CompetitionInfo(
+            id = "custom_top5",
+            name = "Neutral League",
+            shortName = "NTL",
+            country = "Europa",
+            tier = CompetitionTier.BIG_FIVE_LEAGUE,
+            espnSlug = "custom.1",
+            isKnockout = false
+        )
+        val match = makeMatch("ref_null", neutralComp, MatchStatus.SCHEDULED, 0, "Team A", "Team B")
+        val report = com.example.domain.engine.SituationalContextEngine.evaluateMatchContext(match, null, null)
+
+        assertEquals(1.0, report.marketAdjustments.cardsMultiplier, 0.001)
+        assertTrue(report.missingContextNotes.any { it.contains("Árbitro no confirmado", ignoreCase = true) })
+        assertTrue(report.refereeSummaryLabel.contains("no confirmado", ignoreCase = true))
+    }
+
+    @Test
+    fun `strict referee with derby and high team friction boosts cards multiplier and probability`() {
+        val esp = CompetitionCatalog.byId("esp_1")!!
+        val calmMatch = makeMatch("derby_calm", esp, MatchStatus.SCHEDULED, 0, "Team X", "Team Y")
+            .copy(referee = RefereeInfo("Strict Ref", avgCardsPerMatch = 5.4))
+        val calmReport = com.example.domain.engine.SituationalContextEngine.evaluateMatchContext(calmMatch, null, null)
+        // Sin fricción ni derbi, el árbitro estricto por sí solo NO debe inflar tarjetas
+        assertTrue(calmReport.marketAdjustments.riskWarnings.any { it.contains("sin alta fricción", ignoreCase = true) })
+
+        val hotDerby = makeMatch(
+            "derby_hot", esp, MatchStatus.LIVE, 40, "Real Madrid", "Barcelona",
+            homeScore = 1, awayScore = 1,
+            statsHome = TeamStats(fouls = 10, yellowCards = 2),
+            statsAway = TeamStats(fouls = 9, yellowCards = 2),
+            referee = RefereeInfo("Strict Ref", avgCardsPerMatch = 5.6)
+        )
+        val hHist = hist("rm", "Real Madrid", 2.1, 1.0, avgShots = 14.0, avgSot = 5.5, avgCorners = 6.5)
+            .copy(avgCards = 2.4)
+        val aHist = hist("fcb", "Barcelona", 2.0, 1.1, avgShots = 13.5, avgSot = 5.2, avgCorners = 6.2)
+            .copy(avgCards = 2.3)
+
+        val hotReport = com.example.domain.engine.SituationalContextEngine.evaluateMatchContext(hotDerby, hHist, aHist)
+        assertTrue(hotReport.isDerbyOrRivalry)
+        assertTrue(
+            "Derbi + fricción + árbitro estricto debe elevar multiplicador de tarjetas sobre el caso neutro",
+            hotReport.marketAdjustments.cardsMultiplier > calmReport.marketAdjustments.cardsMultiplier
+        )
+    }
+
+    @Test
+    fun `positional injuries affect attack vs defense markets distinctly`() {
+        val eng = CompetitionCatalog.byId("eng_1")!!
+        val baseMatch = makeMatch("inj_base", eng, MatchStatus.SCHEDULED, 0, "Home FC", "Away FC")
+        val baseReport = com.example.domain.engine.SituationalContextEngine.evaluateMatchContext(baseMatch, null, null)
+
+        val atkInjuredMatch = baseMatch.copy(
+            homeAvailability = TeamAvailabilityContext(
+                lineupConfirmed = true,
+                startersCount = 11,
+                absences = listOf(
+                    AbsenceEntry("Striker 1", AbsencePosition.ATTACK, "Out"),
+                    AbsenceEntry("Winger 2", AbsencePosition.ATTACK, "Out")
+                )
+            )
+        )
+        val atkReport = com.example.domain.engine.SituationalContextEngine.evaluateMatchContext(atkInjuredMatch, null, null)
+        assertTrue(
+            "Bajas en ataque local deben reducir proyección goleadora local y remates",
+            atkReport.marketAdjustments.goalsHomeMultiplier < baseReport.marketAdjustments.goalsHomeMultiplier &&
+                atkReport.marketAdjustments.shotsMultiplier < baseReport.marketAdjustments.shotsMultiplier
+        )
+
+        val defInjuredMatch = baseMatch.copy(
+            homeAvailability = TeamAvailabilityContext(
+                lineupConfirmed = true,
+                startersCount = 11,
+                absences = listOf(
+                    AbsenceEntry("Keeper 1", AbsencePosition.GOALKEEPER, "Out"),
+                    AbsenceEntry("CenterBack 2", AbsencePosition.DEFENSE, "Out")
+                )
+            )
+        )
+        val defReport = com.example.domain.engine.SituationalContextEngine.evaluateMatchContext(defInjuredMatch, null, null)
+        assertTrue(
+            "Bajas defensivas/portería local deben elevar goles del rival, córners y tarjetas",
+            defReport.marketAdjustments.goalsAwayMultiplier > baseReport.marketAdjustments.goalsAwayMultiplier &&
+                defReport.marketAdjustments.cornersMultiplier > baseReport.marketAdjustments.cornersMultiplier &&
+                defReport.marketAdjustments.cardsMultiplier > baseReport.marketAdjustments.cardsMultiplier
+        )
+    }
+
+    @Test
+    fun `short rest and upcoming priority cup dampen team goal expectation and strength`() {
+        val eng = CompetitionCatalog.byId("eng_1")!!
+        val nowMs = 1_780_000_000_000L
+        val dayMs = 86_400_000L
+        val match = makeMatch("fat_1", eng, MatchStatus.SCHEDULED, 0, "Fatigued FC", "Rested FC")
+            .copy(startTimeEpochMs = nowMs)
+
+        val fatiguedHome = hist("fh", "Fatigued FC", 1.8, 1.0).copy(
+            matches = listOf(
+                HistoricalMatchSummary("p1", "2026-05-20", "PL", "Opp", true, 1, 1, null, null, null, null, eventEpochMs = nowMs - 2 * dayMs),
+                HistoricalMatchSummary("p2", "2026-05-17", "PL", "Opp2", false, 2, 1, null, null, null, null, eventEpochMs = nowMs - 5 * dayMs),
+                HistoricalMatchSummary("p3", "2026-05-14", "PL", "Opp3", true, 1, 0, null, null, null, null, eventEpochMs = nowMs - 8 * dayMs),
+                HistoricalMatchSummary("p4", "2026-05-10", "PL", "Opp4", false, 1, 1, null, null, null, null, eventEpochMs = nowMs - 11 * dayMs)
+            ),
+            upcomingFixtures = listOf(
+                UpcomingFixtureSummary("ucl_next", nowMs + 3 * dayMs, "UEFA Champions League", isHigherPriorityCup = true)
+            )
+        )
+        val restedAway = hist("ra", "Rested FC", 1.8, 1.0).copy(
+            matches = listOf(
+                HistoricalMatchSummary("p5", "2026-05-13", "PL", "Opp5", true, 2, 0, null, null, null, null, eventEpochMs = nowMs - 7 * dayMs)
+            )
+        )
+
+        val report = com.example.domain.engine.SituationalContextEngine.evaluateMatchContext(match, fatiguedHome, restedAway, nowMs = nowMs)
+        assertTrue(report.marketAdjustments.goalsHomeMultiplier < report.marketAdjustments.goalsAwayMultiplier)
+        assertTrue(report.marketAdjustments.homeStrengthLogitShift < 0.0)
+        assertTrue(report.scheduleFatigueLabel.contains("rotación", ignoreCase = true))
+    }
+
+    @Test
+    fun `scheduled upcoming match with historical form generates differentiated picks when zero live matches exist`() {
+        val ned = CompetitionCatalog.byId("ned_1")!!
+        val upcomingMatch = makeMatch("sch_1", ned, MatchStatus.SCHEDULED, 0, "PSV", "Almere City")
+        val blankMatch = makeMatch("sch_blank", ned, MatchStatus.SCHEDULED, 0, "Empty A", "Empty B")
+
+        val psvHist = hist("psv", "PSV", avgGf = 2.9, avgGa = 0.7, last5Gf = 3.2, homeGf = 3.3, avgCorners = 7.8, avgShots = 18.0, avgSot = 7.2)
+        val almereHist = hist("alm", "Almere City", avgGf = 0.7, avgGa = 2.4, last5Gf = 0.6, awayGf = 0.5, avgCorners = 3.2, avgShots = 8.0, avgSot = 2.4)
+
+        val picks = StatisticalPredictionEngine.selectPicksIa(
+            matches = listOf(upcomingMatch, blankMatch),
+            historiesByMatchId = mapOf("sch_1" to (psvHist to almereHist))
+        )
+
+        assertTrue("Partido próximo con historial 5P/10P debe generar picks aunque no haya partidos en vivo", picks.isNotEmpty())
+        assertTrue("Todos los picks deben pertenecer al partido respaldado por datos", picks.all { it.matchId == "sch_1" })
+    }
+
     private fun hist(
         id: String,
         name: String,

@@ -72,6 +72,15 @@ data class MarketAnalysis(
     val dataSufficiencyNote: String? = null
 )
 
+enum class ValueRadarCategory(val label: String) {
+    ALL("Todos"),
+    CORNERS("Córners"),
+    GOALS("Goles"),
+    SHOTS("Remates"),
+    CARDS("Tarjetas"),
+    DOUBLE_CHANCE("Doble Oportunidad")
+}
+
 data class ValueBetOpportunity(
     val matchId: String,
     val matchTitle: String,
@@ -91,7 +100,31 @@ data class ValueBetOpportunity(
     val statusLabel: String,
     val methodology: String,
     val supportingStats: List<String> = emptyList(),
-    val mainRisks: List<String> = emptyList()
+    val mainRisks: List<String> = emptyList(),
+    val radarCategory: ValueRadarCategory = ValueRadarCategory.GOALS
+)
+
+enum class TeamTrendCategory(val label: String) {
+    CORNERS("Córners"),
+    GOALS("Goles"),
+    CARDS("Tarjetas"),
+    FIRST_HALF("1er Tiempo"),
+    RECENT_FORM("Forma 5P"),
+    HOME_AWAY_SPLIT("Local vs Visitante")
+}
+
+data class DailyTeamTrend(
+    val teamId: String,
+    val teamName: String,
+    val matchId: String,
+    val matchTitle: String,
+    val competitionName: String,
+    val category: TeamTrendCategory,
+    val headline: String,
+    val metricValue: String,
+    val contextDetail: String,
+    val sampleSize: Int,
+    val strengthScore: Double
 )
 
 enum class AlertSeverity {

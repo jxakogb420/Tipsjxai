@@ -1,6 +1,7 @@
 import {
   CalibrationBucket,
   ConfidenceLevel,
+  DailyTeamTrend,
   MarketAnalysis,
   MatchSnapshot,
   MatchTimePoint,
@@ -11,7 +12,8 @@ import {
   RadarPrediction,
   TeamHistoricalProfile,
   TeamSide,
-  ValueBetOpportunity
+  ValueBetOpportunity,
+  ValueRadarCategory
 } from '../types/radar';
 import { analyzeNextCard, detectDisciplinaryAlerts } from './nextCardEngine';
 
@@ -2116,7 +2118,8 @@ export function detectValueBets(
     methodology: string,
     supportingStats: string[] = [],
     mainRisks: string[] = [],
-    hasEvidence: boolean = true
+    hasEvidence: boolean = true,
+    radarCategory: ValueRadarCategory = 'GOALS'
   ) => {
     if (!hasEvidence || realOdds == null || realOdds < MIN_MARKET_ODDS) return;
     if (!isAboveMinHitRate(modelProb) || conf === 'Baja') return;
@@ -2144,7 +2147,8 @@ export function detectValueBets(
       statusLabel: confirmed ? 'VALUE BET CONFIRMADO' : 'PICK > 65% SIN EV EXTRA',
       methodology,
       supportingStats,
-      mainRisks
+      mainRisks,
+      radarCategory
     });
   };
 
@@ -2171,20 +2175,20 @@ export function detectValueBets(
   const bttsYes = findMarket('Ambos equipos marcan', 'Sí');
   const bttsNo = findMarket('Ambos equipos marcan', 'No');
 
-  for (const [m, label, sel, o] of [
-    [home1, 'Resultado 1X2', `${match.homeShortName} (1)`, odds.homeWin] as const,
-    [drawX, 'Resultado 1X2', 'Empate (X)', odds.draw] as const,
-    [away2, 'Resultado 1X2', `${match.awayShortName} (2)`, odds.awayWin] as const,
-    [over15, 'Más/Menos 1.5 Goles', 'Más de 1.5', odds.over15] as const,
-    [under15, 'Más/Menos 1.5 Goles', 'Menos de 1.5', odds.under15] as const,
-    [over25, 'Más/Menos 2.5 Goles', 'Más de 2.5', odds.over25] as const,
-    [under25, 'Más/Menos 2.5 Goles', 'Menos de 2.5', odds.under25] as const,
-    [over35, 'Más/Menos 3.5 Goles', 'Más de 3.5', odds.over35] as const,
-    [under35, 'Más/Menos 3.5 Goles', 'Menos de 3.5', odds.under35] as const,
-    [bttsYes, 'Ambos Marcan', 'Sí', odds.bttsYes] as const,
-    [bttsNo, 'Ambos Marcan', 'No', odds.bttsNo] as const,
-    [cornersOver95, 'Córners 9.5', 'Más de 9.5', odds.cornersOver95] as const,
-    [cornersUnder95, 'Córners 9.5', 'Menos de 9.5', odds.cornersUnder95] as const
+  for (const [m, label, sel, o, cat] of [
+    [home1, 'Resultado 1X2', `${match.homeShortName} (1)`, odds.homeWin, 'DOUBLE_CHANCE'] as const,
+    [drawX, 'Resultado 1X2', 'Empate (X)', odds.draw, 'DOUBLE_CHANCE'] as const,
+    [away2, 'Resultado 1X2', `${match.awayShortName} (2)`, odds.awayWin, 'DOUBLE_CHANCE'] as const,
+    [over15, 'Más/Menos 1.5 Goles', 'Más de 1.5', odds.over15, 'GOALS'] as const,
+    [under15, 'Más/Menos 1.5 Goles', 'Menos de 1.5', odds.under15, 'GOALS'] as const,
+    [over25, 'Más/Menos 2.5 Goles', 'Más de 2.5', odds.over25, 'GOALS'] as const,
+    [under25, 'Más/Menos 2.5 Goles', 'Menos de 2.5', odds.under25, 'GOALS'] as const,
+    [over35, 'Más/Menos 3.5 Goles', 'Más de 3.5', odds.over35, 'GOALS'] as const,
+    [under35, 'Más/Menos 3.5 Goles', 'Menos de 3.5', odds.under35, 'GOALS'] as const,
+    [bttsYes, 'Ambos Marcan', 'Sí', odds.bttsYes, 'GOALS'] as const,
+    [bttsNo, 'Ambos Marcan', 'No', odds.bttsNo, 'GOALS'] as const,
+    [cornersOver95, 'Córners 9.5', 'Más de 9.5', odds.cornersOver95, 'CORNERS'] as const,
+    [cornersUnder95, 'Córners 9.5', 'Menos de 9.5', odds.cornersUnder95, 'CORNERS'] as const
   ]) {
     if (m) {
       evaluate(
@@ -2196,7 +2200,8 @@ export function detectValueBets(
         m.methodology,
         m.statisticalDrivers,
         m.mainRisks ?? [],
-        m.hasIndividualEvidence !== false
+        m.hasIndividualEvidence !== false,
+        cat
       );
     }
   }
@@ -2207,6 +2212,301 @@ export function detectValueBets(
       b.expectedValue - a.expectedValue ||
       b.modelProbability - a.modelProbability
   );
+}
+
+export function selectPicksIa(
+  matches: MatchSnapshot[],
+  historiesByMatchId: Record<string, { home: TeamHistoricalProfile | null; away: TeamHistoricalProfile | null }>,
+  maxPerMatch: number = 3
+): MarketAnalysis[] {
+  return matches
+    .filter((m) => m.status !== 'FINISHED' && m.status !== 'POSTPONED')
+    .sort((a, b) => (a.status === 'LIVE' || a.status === 'HALFTIME' ? 0 : 1) - (b.status === 'LIVE' || b.status === 'HALFTIME' ? 0 : 1))
+    .slice(0, 40)
+    .flatMap((m) => {
+      const hist = historiesByMatchId[m.id];
+      const raw = analyzeMarkets(m, hist?.home, hist?.away);
+      return selectSmartMatchPicks(raw, maxPerMatch);
+    })
+    .filter((pick) => {
+      if (pick.realDecimalOdds != null) {
+        return pick.realDecimalOdds >= MIN_MARKET_ODDS && (pick.expectedValue == null || pick.expectedValue >= 0);
+      }
+      return true;
+    })
+    .sort(
+      (a, b) =>
+        Number((b.expectedValue ?? -1) >= MIN_VALUE_BET_EV) -
+          Number((a.expectedValue ?? -1) >= MIN_VALUE_BET_EV) ||
+        (b.edgePointsPct ?? -100) - (a.edgePointsPct ?? -100) ||
+        b.modelProbability - a.modelProbability
+    );
+}
+
+export function buildRadarDeValor(
+  matches: MatchSnapshot[],
+  historiesByMatchId: Record<string, { home: TeamHistoricalProfile | null; away: TeamHistoricalProfile | null }>
+): ValueBetOpportunity[] {
+  const opportunities: ValueBetOpportunity[] = [];
+
+  for (const match of matches) {
+    if (match.status === 'FINISHED' || match.status === 'POSTPONED') continue;
+    const odds = match.odds;
+    if (!odds) continue;
+
+    const hist = historiesByMatchId[match.id];
+    const rawMarkets = analyzeMarkets(match, hist?.home, hist?.away).filter(
+      (m) => m.hasIndividualEvidence !== false && m.confidence !== 'Baja'
+    );
+
+    const matchTitle = `${match.homeShortName} vs ${match.awayShortName}`;
+    const compName = match.competition.name;
+
+    const checkRealMarket = (
+      market: MarketAnalysis | undefined,
+      label: string,
+      selection: string,
+      realOdds: number | null | undefined,
+      cat: ValueRadarCategory
+    ) => {
+      if (!market || realOdds == null || realOdds < MIN_MARKET_ODDS) return;
+      const implied = 1 / realOdds;
+      const edge = market.modelProbability - implied;
+      const ev = market.modelProbability * realOdds - 1;
+      const safetyMargin = market.confidence === 'Alta' ? 0.03 : 0.05;
+      if (edge < 0.02 || ev < MIN_VALUE_BET_EV) return;
+      opportunities.push({
+        matchId: match.id,
+        matchTitle,
+        competitionName: compName,
+        marketName: label,
+        selection,
+        bookmaker: odds.bookmakerName,
+        oddsUpdatedAtMs: odds.updatedAtEpochMs,
+        realDecimalOdds: realOdds,
+        impliedProbability: implied,
+        modelProbability: market.modelProbability,
+        probabilityDifference: edge,
+        expectedValue: ev,
+        safetyMargin,
+        confidence: market.confidence,
+        isConfirmedValueBet: true,
+        statusLabel: `EDGE +${(edge * 100).toFixed(1)} pp`,
+        methodology: market.methodology,
+        supportingStats: market.statisticalDrivers,
+        mainRisks: market.mainRisks ?? [],
+        radarCategory: cat
+      });
+    };
+
+    const findM = (prefix: string, sel: string) =>
+      rawMarkets.find((m) => m.marketName.startsWith(prefix) && m.selection === sel);
+
+    checkRealMarket(
+      rawMarkets.find((m) => m.marketName === 'Resultado del partido (1X2)' && m.selection.endsWith('(1)')),
+      'Resultado 1X2',
+      `${match.homeShortName} (1)`,
+      odds.homeWin,
+      'DOUBLE_CHANCE'
+    );
+    checkRealMarket(
+      rawMarkets.find((m) => m.marketName === 'Resultado del partido (1X2)' && m.selection.endsWith('(X)')),
+      'Resultado 1X2',
+      'Empate (X)',
+      odds.draw,
+      'DOUBLE_CHANCE'
+    );
+    checkRealMarket(
+      rawMarkets.find((m) => m.marketName === 'Resultado del partido (1X2)' && m.selection.endsWith('(2)')),
+      'Resultado 1X2',
+      `${match.awayShortName} (2)`,
+      odds.awayWin,
+      'DOUBLE_CHANCE'
+    );
+    checkRealMarket(findM('Más/Menos goles', 'Más de 1.5'), 'Más/Menos 1.5 Goles', 'Más de 1.5', odds.over15, 'GOALS');
+    checkRealMarket(findM('Más/Menos goles', 'Menos de 1.5'), 'Más/Menos 1.5 Goles', 'Menos de 1.5', odds.under15, 'GOALS');
+    checkRealMarket(findM('Más/Menos goles', 'Más de 2.5'), 'Más/Menos 2.5 Goles', 'Más de 2.5', odds.over25, 'GOALS');
+    checkRealMarket(findM('Más/Menos goles', 'Menos de 2.5'), 'Más/Menos 2.5 Goles', 'Menos de 2.5', odds.under25, 'GOALS');
+    checkRealMarket(findM('Más/Menos goles', 'Más de 3.5'), 'Más/Menos 3.5 Goles', 'Más de 3.5', odds.over35, 'GOALS');
+    checkRealMarket(findM('Más/Menos goles', 'Menos de 3.5'), 'Más/Menos 3.5 Goles', 'Menos de 3.5', odds.under35, 'GOALS');
+    checkRealMarket(findM('Ambos equipos marcan', 'Sí'), 'Ambos Marcan', 'Sí', odds.bttsYes, 'GOALS');
+    checkRealMarket(findM('Ambos equipos marcan', 'No'), 'Ambos Marcan', 'No', odds.bttsNo, 'GOALS');
+    checkRealMarket(findM('Total de córners', 'Más de 9.5'), 'Córners 9.5', 'Más de 9.5', odds.cornersOver95, 'CORNERS');
+    checkRealMarket(findM('Total de córners', 'Menos de 9.5'), 'Córners 9.5', 'Menos de 9.5', odds.cornersUnder95, 'CORNERS');
+  }
+
+  return opportunities.sort(
+    (a, b) =>
+      b.probabilityDifference - a.probabilityDifference ||
+      b.expectedValue - a.expectedValue ||
+      b.modelProbability - a.modelProbability
+  );
+}
+
+export function computeTop10TeamTrends(
+  matches: MatchSnapshot[],
+  historiesByMatchId: Record<string, { home: TeamHistoricalProfile | null; away: TeamHistoricalProfile | null }>
+): DailyTeamTrend[] {
+  const bestByTeamId = new Map<string, DailyTeamTrend>();
+
+  const consider = (cand: DailyTeamTrend) => {
+    const prev = bestByTeamId.get(cand.teamId);
+    if (!prev || cand.strengthScore > prev.strengthScore) {
+      bestByTeamId.set(cand.teamId, cand);
+    }
+  };
+
+  for (const match of matches) {
+    if (match.status === 'FINISHED' || match.status === 'POSTPONED') continue;
+    const hist = historiesByMatchId[match.id];
+    if (!hist) continue;
+    const matchTitle = `${match.homeShortName} vs ${match.awayShortName}`;
+    const compName = match.competition.name;
+
+    for (const [teamId, profile, isHomeInMatch] of [
+      [match.homeTeamId, hist.home, true] as const,
+      [match.awayTeamId, hist.away, false] as const
+    ]) {
+      if (!profile || profile.sampleSize < 3) continue;
+      const n = profile.sampleSize;
+
+      if (profile.avgCorners != null && profile.avgCorners >= 5.5) {
+        const score = clamp((profile.avgCorners - 4.7) / 1.4, 0.1, 3.0) + Math.min(n, 10) * 0.04;
+        consider({
+          teamId,
+          teamName: profile.teamName,
+          matchId: match.id,
+          matchTitle,
+          competitionName: compName,
+          category: 'CORNERS',
+          headline: 'Alto volumen de córners a favor',
+          metricValue: `${fmt(profile.avgCorners)} / p`,
+          contextDetail: `Promedio verificado en sus últimos ${n} partidos oficiales`,
+          sampleSize: n,
+          strengthScore: score
+        });
+      }
+
+      if (profile.avgCornersFirstHalf != null && profile.avgCornersFirstHalf >= 2.6) {
+        const score = clamp((profile.avgCornersFirstHalf - 2.1) / 0.8, 0.1, 2.9) + Math.min(n, 10) * 0.04;
+        consider({
+          teamId,
+          teamName: profile.teamName,
+          matchId: match.id,
+          matchTitle,
+          competitionName: compName,
+          category: 'FIRST_HALF',
+          headline: 'Presión temprana de córners en 1T',
+          metricValue: `${fmt(profile.avgCornersFirstHalf)} (1T)`,
+          contextDetail: `Producción sostenida en primeras mitades (${n} PJ)`,
+          sampleSize: n,
+          strengthScore: score
+        });
+      }
+
+      const totalGoalTempo = profile.avgGoalsFor + profile.avgGoalsAgainst;
+      if (profile.avgGoalsFor >= 1.85) {
+        const score = clamp((profile.avgGoalsFor - 1.35) / 0.65, 0.1, 3.0) + Math.min(n, 10) * 0.04;
+        consider({
+          teamId,
+          teamName: profile.teamName,
+          matchId: match.id,
+          matchTitle,
+          competitionName: compName,
+          category: 'GOALS',
+          headline: 'Producción ofensiva destacada',
+          metricValue: `${fmt(profile.avgGoalsFor)} GF/p`,
+          contextDetail: `Encaja ${fmt(profile.avgGoalsAgainst)} GC/p en ${n} partidos`,
+          sampleSize: n,
+          strengthScore: score
+        });
+      } else if (totalGoalTempo >= 3.15) {
+        const score = clamp((totalGoalTempo - 2.55) / 0.75, 0.1, 2.8) + Math.min(n, 10) * 0.04;
+        consider({
+          teamId,
+          teamName: profile.teamName,
+          matchId: match.id,
+          matchTitle,
+          competitionName: compName,
+          category: 'GOALS',
+          headline: 'Partidos de alta frecuencia goleadora',
+          metricValue: `${fmt(totalGoalTempo)} goles/p`,
+          contextDetail: `${fmt(profile.avgGoalsFor)} GF + ${fmt(profile.avgGoalsAgainst)} GC (${n} PJ)`,
+          sampleSize: n,
+          strengthScore: score
+        });
+      }
+
+      if (profile.avgCards != null && profile.avgCards >= 2.4) {
+        const score = clamp((profile.avgCards - 1.85) / 0.7, 0.1, 2.85) + Math.min(n, 10) * 0.04;
+        consider({
+          teamId,
+          teamName: profile.teamName,
+          matchId: match.id,
+          matchTitle,
+          competitionName: compName,
+          category: 'CARDS',
+          headline: 'Alta carga disciplinaria',
+          metricValue: `${fmt(profile.avgCards)} tarj/p`,
+          contextDetail: `Promedio disciplinario propio en muestra real (${n} PJ)`,
+          sampleSize: n,
+          strengthScore: score
+        });
+      }
+
+      if (profile.matches.length >= 4) {
+        const recent = profile.matches.slice(0, 5);
+        const wins = recent.filter((m) => m.goalsFor > m.goalsAgainst).length;
+        const draws = recent.filter((m) => m.goalsFor === m.goalsAgainst).length;
+        const ppg = (wins * 3 + draws) / recent.length;
+        if (ppg >= 2.15) {
+          const score = clamp((ppg - 1.45) / 0.65, 0.1, 2.95) + recent.length * 0.05;
+          consider({
+            teamId,
+            teamName: profile.teamName,
+            matchId: match.id,
+            matchTitle,
+            competitionName: compName,
+            category: 'RECENT_FORM',
+            headline: `Racha sobresaliente últimos ${recent.length}P`,
+            metricValue: `${fmt(ppg)} pts/p`,
+            contextDetail: `${wins} victorias y ${draws} empates en sus últimos ${recent.length} partidos`,
+            sampleSize: recent.length,
+            strengthScore: score
+          });
+        }
+      }
+
+      if (profile.homeAvgGoalsFor != null && profile.awayAvgGoalsFor != null) {
+        const delta = Math.abs(profile.homeAvgGoalsFor - profile.awayAvgGoalsFor);
+        const venueRelevant =
+          (isHomeInMatch && profile.homeAvgGoalsFor > profile.awayAvgGoalsFor) ||
+          (!isHomeInMatch && profile.awayAvgGoalsFor > profile.homeAvgGoalsFor);
+        if (delta >= 0.75 && venueRelevant) {
+          const score = clamp((delta - 0.35) / 0.65, 0.1, 2.75) + Math.min(n, 10) * 0.03;
+          consider({
+            teamId,
+            teamName: profile.teamName,
+            matchId: match.id,
+            matchTitle,
+            competitionName: compName,
+            category: 'HOME_AWAY_SPLIT',
+            headline: isHomeInMatch
+              ? 'Fuerte diferencial jugando de local'
+              : 'Rendimiento ofensivo superior de visita',
+            metricValue: `${fmt(profile.homeAvgGoalsFor)} L / ${fmt(profile.awayAvgGoalsFor)} V`,
+            contextDetail: `Goles a favor por condición (${n} PJ totales)`,
+            sampleSize: n,
+            strengthScore: score
+          });
+        }
+      }
+    }
+  }
+
+  return Array.from(bestByTeamId.values())
+    .sort((a, b) => b.strengthScore - a.strengthScore)
+    .slice(0, 10);
 }
 
 export function detectMomentumAlerts(

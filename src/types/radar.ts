@@ -264,6 +264,14 @@ export interface MarketAnalysis {
   dataSufficiencyNote?: string | null;
 }
 
+export type ValueRadarCategory =
+  | 'ALL'
+  | 'CORNERS'
+  | 'GOALS'
+  | 'SHOTS'
+  | 'CARDS'
+  | 'DOUBLE_CHANCE';
+
 export interface ValueBetOpportunity {
   matchId: string;
   matchTitle: string;
@@ -284,6 +292,29 @@ export interface ValueBetOpportunity {
   methodology: string;
   supportingStats?: string[];
   mainRisks?: string[];
+  radarCategory?: ValueRadarCategory;
+}
+
+export type TeamTrendCategory =
+  | 'CORNERS'
+  | 'GOALS'
+  | 'CARDS'
+  | 'FIRST_HALF'
+  | 'RECENT_FORM'
+  | 'HOME_AWAY_SPLIT';
+
+export interface DailyTeamTrend {
+  teamId: string;
+  teamName: string;
+  matchId: string;
+  matchTitle: string;
+  competitionName: string;
+  category: TeamTrendCategory;
+  headline: string;
+  metricValue: string;
+  contextDetail: string;
+  sampleSize: number;
+  strengthScore: number;
 }
 
 export type AlertSeverity = 'INFO' | 'MODERATE' | 'HIGH';
@@ -440,14 +471,8 @@ export interface MatchFilters {
 }
 
 export type AppRoute =
-  | 'dashboard'
   | 'live'
-  | 'radar'
-  | 'value_bets'
-  | 'corners'
-  | 'shots'
-  | 'goals'
-  | 'cards'
-  | 'history'
-  | 'performance'
+  | 'picks'
+  | 'value_radar'
+  | 'top10'
   | 'match_detail';

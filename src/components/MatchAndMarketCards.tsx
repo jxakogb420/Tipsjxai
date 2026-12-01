@@ -13,6 +13,7 @@ import {
   MatchSnapshot,
   MomentumAlert,
   RadarPrediction,
+  TeamHistoricalProfile,
   ValueBetOpportunity
 } from '../types/radar';
 import { eventTypeLabel } from '../engines/probabilitySurgeDetector';
@@ -101,7 +102,9 @@ export const MatchSummaryCard: React.FC<{
   isPinned: boolean;
   onTogglePin: () => void;
   onOpen: () => void;
-}> = ({ match, isPinned, onTogglePin, onOpen }) => {
+  homeHistory?: TeamHistoricalProfile | null;
+  awayHistory?: TeamHistoricalProfile | null;
+}> = ({ match, isPinned, onTogglePin, onOpen, homeHistory, awayHistory }) => {
   const isLive = match.status === 'LIVE' || match.status === 'HALFTIME';
   const badgeColor =
     match.status === 'LIVE'
@@ -116,6 +119,28 @@ export const MatchSummaryCard: React.FC<{
     match.statsHome.shotsTotal != null ||
     match.statsHome.cornersTotal != null ||
     match.statsHome.possessionPct != null;
+
+  const kickoffLabel =
+    match.startTimeEpochMs > 0
+      ? new Date(match.startTimeEpochMs).toLocaleString('es-ES', {
+          day: '2-digit',
+          month: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit'
+        })
+      : match.clockDisplay;
+
+  const homeHistTag = homeHistory
+    ? `Hist ${homeHistory.sampleSize}P: ${(homeHistory.last5AvgGoalsFor ?? homeHistory.avgGoalsFor).toFixed(1)} GF`
+    : match.homeFormSummary
+      ? `Récord ${match.homeFormSummary}`
+      : null;
+
+  const awayHistTag = awayHistory
+    ? `Hist ${awayHistory.sampleSize}P: ${(awayHistory.last5AvgGoalsFor ?? awayHistory.avgGoalsFor).toFixed(1)} GF`
+    : match.awayFormSummary
+      ? `Récord ${match.awayFormSummary}`
+      : null;
 
   return (
     <div
@@ -203,7 +228,7 @@ export const MatchSummaryCard: React.FC<{
         </div>
       </div>
 
-      {hasStats && (
+      {hasStats ? (
         <div
           style={{
             marginTop: 12,
@@ -220,6 +245,31 @@ export const MatchSummaryCard: React.FC<{
           <span>A PTA {match.statsHome.shotsOnTarget ?? '-'}-{match.statsAway.shotsOnTarget ?? '-'}</span>
           <span>COR {match.statsHome.cornersTotal ?? '-'}-{match.statsAway.cornersTotal ?? '-'}</span>
           <span>TAR {match.statsHome.yellowCards ?? 0}-{match.statsAway.yellowCards ?? 0}</span>
+        </div>
+      ) : (
+        <div
+          style={{
+            marginTop: 10,
+            paddingTop: 8,
+            borderTop: '1px solid var(--border)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+            fontSize: 11,
+            color: 'var(--slate)'
+          }}
+          className="mono"
+        >
+          <span style={{ color: 'var(--cyan)' }}>{kickoffLabel}</span>
+          {(homeHistTag || awayHistTag) ? (
+            <span>
+              {match.homeShortName} {homeHistTag ?? 'N/D'} • {match.awayShortName} {awayHistTag ?? 'N/D'}
+            </span>
+          ) : (
+            <span>Análisis por historial al abrir ficha</span>
+          )}
         </div>
       )}
 

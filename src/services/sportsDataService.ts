@@ -1,4 +1,6 @@
 import {
+  AbsenceEntry,
+  AbsencePosition,
   BookmakerOdds,
   CompetitionInfo,
   DataProviderSource,
@@ -11,9 +13,12 @@ import {
   MatchStatus,
   MatchTimePoint,
   RefereeInfo,
+  TeamAvailabilityContext,
   TeamHistoricalProfile,
   TeamSide,
-  TeamStats
+  TeamStats,
+  UpcomingFixtureSummary,
+  VenueContext
 } from '../types/radar';
 import { deduplicateMatchEvents, extractBookedPlayersFromEvents } from '../engines/nextCardEngine';
 
@@ -430,7 +435,18 @@ async function fetchEspnScoreboard(
       const htHome = hideScores ? null : parseFirstHalfGoals(homeObj);
       const htAway = hideScores ? null : parseFirstHalfGoals(awayObj);
       const venueName = compObj?.venue?.fullName ? String(compObj.venue.fullName) : null;
+      const venueContext: VenueContext | null = compObj?.venue
+        ? {
+            name: venueName,
+            city: compObj.venue?.address?.city ?? null,
+            country: compObj.venue?.address?.country ?? null,
+            isArtificialTurf: typeof compObj.venue?.grass === 'boolean' ? !compObj.venue.grass : null
+          }
+        : null;
       const sbOdds = parseEspnPickcenterOdds(compObj?.odds);
+      const tieAggregateNote = compObj?.notes?.[0]?.headline?.trim() || null;
+      const homeLeagueRank = homeObj?.curatedRank?.current ?? homeObj?.rank ?? null;
+      const awayLeagueRank = awayObj?.curatedRank?.current ?? awayObj?.rank ?? null;
 
       mapped.push({
         id: `espn_${comp.id}_${evId}`,
@@ -476,7 +492,11 @@ async function fetchEspnScoreboard(
         awayFormSummary: awayRec.summary,
         homeRecord: homeRec.record,
         awayRecord: awayRec.record,
-        venueName
+        venueName,
+        venueContext,
+        homeLeagueRank: typeof homeLeagueRank === 'number' ? homeLeagueRank : null,
+        awayLeagueRank: typeof awayLeagueRank === 'number' ? awayLeagueRank : null,
+        tieAggregateNote
       });
     }
 
@@ -552,7 +572,17 @@ export async function enrichEspnMatchSummary(match: MatchSnapshot): Promise<Matc
     const dedup = deduplicateMatchEvents(rawEvents);
     const officialName = summary?.gameInfo?.officials?.[0]?.displayName?.trim();
     const referee: RefereeInfo | null = officialName ? { name: officialName } : match.referee ?? null;
-    const venueName = summary?.gameInfo?.venue?.fullName?.trim() || match.venueName || null;
+    const sumVenue = summary?.gameInfo?.venue;
+    const venueName = sumVenue?.fullName?.trim() || match.venueName || null;
+    const mergedVenueContext: VenueContext = {
+      name: venueName ?? match.venueContext?.name ?? null,
+      city: sumVenue?.address?.city?.trim() || match.venueContext?.city || null,
+      country: sumVenue?.address?.country?.trim() || match.venueContext?.country || null,
+      isArtificialTurf:
+        typeof sumVenue?.grass === 'boolean' ? !sumVenue.grass : match.venueContext?.isArtificialTurf ?? null,
+      attendance: typeof summary?.gameInfo?.attendance === 'number' ? summary.gameInfo.attendance : match.venueContext?.attendance ?? null,
+      weatherNote: match.venueContext?.weatherNote ?? null
+    };
 
     // Extract 1H goals from events if not already provided
     let htHome = match.halfTimeHomeScore ?? null;
@@ -562,7 +592,50 @@ export async function enrichEspnMatchSummary(match: MatchSnapshot): Promise<Matc
       htAway = dedup.filter((e) => e.type === 'GOAL' && e.side === 'AWAY' && e.minute <= 45).length;
     }
 
-    // Extract injuries / absences when ESPN provides them
+    // Extract injuries / absences & confirmed rosters when ESPN provides them
+    const parsePos = (rawPos?: string | null): AbsencePosition => {
+      const n = String(rawPos ?? '').toUpperCase();
+      if (n.includes('GK') || n.includes('GOAL') || n.includes('KEEP')) return 'GOALKEEPER';
+      if (n === 'D' || n.includes('DEF') || n.includes('BACK')) return 'DEFENSE';
+      if (n === 'M' || n.includes('MID')) return 'MIDFIELD';
+      if (n === 'F' || n === 'A' || n.includes('FORW') || n.includes('STRIK') || n.includes('ATT') || n.includes('WING')) {
+        return 'ATTACK';
+      }
+      return 'UNKNOWN';
+    };
+
+    const buildAvail = (teamId: string): TeamAvailabilityContext | null => {
+      if (!teamId) return null;
+      const rosterTeam = (summary?.rosters ?? []).find((r: any) => String(r?.team?.id) === teamId);
+      const startersCount = Array.isArray(rosterTeam?.roster)
+        ? rosterTeam.roster.filter((item: any) => item?.starter === true).length
+        : 0;
+      const formation = rosterTeam?.formation ? String(rosterTeam.formation).trim() : null;
+      const teamInjuries = (summary?.injuries ?? []).find((t: any) => String(t?.team?.id) === teamId)?.injuries ?? [];
+      const absences: AbsenceEntry[] = teamInjuries
+        .map((entry: any) => {
+          const name = String(entry?.athlete?.displayName ?? '').trim();
+          if (!name) return null;
+          const posRaw = entry?.athlete?.position?.abbreviation ?? entry?.athlete?.position?.name ?? '';
+          return {
+            playerName: name,
+            position: parsePos(posRaw),
+            status: String(entry?.status ?? 'Out').trim() || 'Out'
+          };
+        })
+        .filter((x: AbsenceEntry | null): x is AbsenceEntry => x != null);
+      if (!rosterTeam && absences.length === 0) return null;
+      return {
+        confirmedFormation: formation,
+        lineupConfirmed: startersCount >= 9,
+        startersCount,
+        absences
+      };
+    };
+
+    const homeAvailability = buildAvail(match.homeTeamId) ?? match.homeAvailability ?? null;
+    const awayAvailability = buildAvail(match.awayTeamId) ?? match.awayAvailability ?? null;
+
     const injuryItems: string[] = [];
     for (const teamInj of summary?.injuries ?? []) {
       const tName = teamInj?.team?.displayName ?? '';
@@ -603,7 +676,10 @@ export async function enrichEspnMatchSummary(match: MatchSnapshot): Promise<Matc
       playerDiscipline: extractBookedPlayersFromEvents(match, dedup),
       venueName,
       absencesNote,
-      headToHeadSummary
+      headToHeadSummary,
+      venueContext: mergedVenueContext,
+      homeAvailability,
+      awayAvailability
     };
   } catch {
     return match;
@@ -734,24 +810,82 @@ export async function fetchLiveCompetitions(
 
   let anySuccess = false;
   const rawCollected: MatchSnapshot[] = [];
+  const existingIds = new Set<string>();
   const activeComps: CompetitionInfo[] = [];
   espnResults.forEach((res, idx) => {
     if (res.success) anySuccess = true;
     if (res.matches.length > 0) activeComps.push(competitions[idx]);
-    rawCollected.push(...res.matches);
+    for (const m of res.matches) {
+      if (!existingIds.has(m.id)) {
+        existingIds.add(m.id);
+        rawCollected.push(m);
+      }
+    }
   });
+
+  // If TODAY has < 4 LIVE/HALFTIME/SCHEDULED matches, automatically expand with TOMORROW / WEEK upcoming fixtures
+  const countActiveOrUpcoming = () =>
+    rawCollected.filter((m) => m.status === 'LIVE' || m.status === 'HALFTIME' || m.status === 'SCHEDULED').length;
+
+  if (dateWindow === 'TODAY' && countActiveOrUpcoming() < 4) {
+    const tomorrowParam = formatDateParam('TOMORROW');
+    const tomorrowResults = await Promise.all(competitions.map((c) => fetchEspnScoreboard(c, tomorrowParam)));
+    tomorrowResults.forEach((res, idx) => {
+      if (res.success) anySuccess = true;
+      if (res.matches.length > 0) activeComps.push(competitions[idx]);
+      for (const m of res.matches) {
+        if (!existingIds.has(m.id)) {
+          existingIds.add(m.id);
+          rawCollected.push(m);
+        }
+      }
+    });
+
+    if (countActiveOrUpcoming() < 4) {
+      const weekParam = formatDateParam('WEEK');
+      const weekResults = await Promise.all(competitions.slice(0, 18).map((c) => fetchEspnScoreboard(c, weekParam)));
+      weekResults.forEach((res, idx) => {
+        if (res.success) anySuccess = true;
+        if (res.matches.length > 0) activeComps.push(competitions[idx]);
+        for (const m of res.matches) {
+          if (!existingIds.has(m.id)) {
+            existingIds.add(m.id);
+            rawCollected.push(m);
+          }
+        }
+      });
+    }
+  }
+
+  const dedupActiveComps = Array.from(new Map(activeComps.map((c) => [c.id, c])).values());
 
   // Prioritize Odds API calls strictly for competitions that actually have matches in this window
   const oddsMap = await fetchOddsForCompetitions(
-    activeComps.length > 0 ? activeComps : competitions,
+    dedupActiveComps.length > 0 ? dedupActiveComps : competitions,
     keys.oddsApiKey
   );
 
-  // Enrich LIVE, HALFTIME, and scheduled matches cleanly (venue/H2H/injuries + Pickcenter real odds)
+  const statusOrder: Record<MatchStatus, number> = {
+    LIVE: 0,
+    HALFTIME: 1,
+    SCHEDULED: 2,
+    POSTPONED: 3,
+    FINISHED: 4
+  };
+  const preSorted = rawCollected.sort(
+    (a, b) => statusOrder[a.status] - statusOrder[b.status] || a.startTimeEpochMs - b.startTimeEpochMs
+  );
+
+  // Enrich LIVE, HALFTIME, and soonest SCHEDULED matches cleanly (venue/H2H/injuries/lineups + Pickcenter real odds)
   const enriched = await Promise.all(
-    rawCollected.map(async (m, idx) => {
+    preSorted.map(async (m, idx) => {
       const withOdds = attachRealOdds(m, oddsMap);
-      if (withOdds.status === 'LIVE' || withOdds.status === 'HALFTIME' || (withOdds.status === 'SCHEDULED' && idx < 24)) {
+      if (
+        withOdds.status === 'LIVE' ||
+        withOdds.status === 'HALFTIME' ||
+        (withOdds.status === 'SCHEDULED' && idx < 32) ||
+        (withOdds.status === 'FINISHED' && idx < 8)
+      ) {
         return enrichEspnMatchSummary(withOdds);
       }
       return withOdds;
@@ -768,13 +902,6 @@ export async function fetchLiveCompetitions(
   });
   saveTimelinesMap(timelines);
 
-  const statusOrder: Record<MatchStatus, number> = {
-    LIVE: 0,
-    HALFTIME: 1,
-    SCHEDULED: 2,
-    POSTPONED: 3,
-    FINISHED: 4
-  };
   const sorted = withTimelines.sort(
     (a, b) => statusOrder[a.status] - statusOrder[b.status] || a.startTimeEpochMs - b.startTimeEpochMs
   );
@@ -842,16 +969,35 @@ async function fetchScheduleEventsForSlug(
   leagueSlug: string,
   teamId: string,
   fallbackCompName: string
-): Promise<HistoricalMatchSummary[]> {
+): Promise<{ completed: HistoricalMatchSummary[]; upcoming: UpcomingFixtureSummary[] }> {
   try {
     const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${leagueSlug}/teams/${encodeURIComponent(teamId)}/schedule`;
     const resp = await fetch(url);
-    if (!resp.ok) return [];
+    if (!resp.ok) return { completed: [], upcoming: [] };
     const data = await resp.json();
-    const out: HistoricalMatchSummary[] = [];
+    const completed: HistoricalMatchSummary[] = [];
+    const upcoming: UpcomingFixtureSummary[] = [];
+    const nowMs = Date.now();
     for (const ev of data?.events ?? []) {
       const compObj = ev?.competitions?.[0];
-      if (!compObj?.status?.type?.completed) continue;
+      const rawDate = String(ev?.date ?? '');
+      const epochMs = rawDate ? Date.parse(rawDate) : NaN;
+      const compLabel = String(ev?.league?.abbreviation ?? ev?.league?.shortName ?? fallbackCompName);
+      if (!compObj?.status?.type?.completed) {
+        if (Number.isFinite(epochMs) && epochMs > nowMs + 3_600_000) {
+          const slugLower = `${ev?.league?.slug ?? ''} ${compLabel}`.toLowerCase();
+          const isPriorityCup = ['champions', 'europa', 'libertadores', 'sudamericana', 'copa', 'cup', 'uefa', 'conmebol'].some(
+            (kw) => slugLower.includes(kw)
+          );
+          upcoming.push({
+            matchId: String(ev?.id ?? ''),
+            dateEpochMs: epochMs,
+            competitionName: compLabel,
+            isHigherPriorityCup: isPriorityCup
+          });
+        }
+        continue;
+      }
       const competitors: any[] = compObj?.competitors ?? [];
       if (competitors.length < 2) continue;
       const selfComp = competitors.find((c) => String(c?.team?.id) === teamId);
@@ -861,19 +1007,20 @@ async function fetchScheduleEventsForSlug(
       const ga = Number(oppComp.score?.value ?? oppComp.score);
       if (!Number.isFinite(gf) || !Number.isFinite(ga)) continue;
 
-      out.push({
+      completed.push({
         matchId: String(ev?.id ?? ''),
-        dateIso: String(ev?.date ?? '').slice(0, 10),
-        competitionName: String(ev?.league?.abbreviation ?? ev?.league?.shortName ?? fallbackCompName),
+        dateIso: rawDate.slice(0, 10),
+        competitionName: compLabel,
         opponentName: String(oppComp.team?.displayName ?? 'Rival'),
         isHome: selfComp.homeAway === 'home',
         goalsFor: gf,
-        goalsAgainst: ga
+        goalsAgainst: ga,
+        eventEpochMs: Number.isFinite(epochMs) ? epochMs : null
       });
     }
-    return out;
+    return { completed, upcoming };
   } catch {
-    return [];
+    return { completed: [], upcoming: [] };
   }
 }
 
@@ -920,20 +1067,26 @@ export async function fetchTeamHistory(
 
   try {
     const byMatchId = new Map<string, HistoricalMatchSummary>();
-    const addMatches = (list: HistoricalMatchSummary[]) => {
-      for (const item of list) {
+    const upcomingById = new Map<string, UpcomingFixtureSummary>();
+    const addScheduleRes = (res: { completed: HistoricalMatchSummary[]; upcoming: UpcomingFixtureSummary[] }) => {
+      for (const item of res.completed) {
         if (item.matchId && !byMatchId.has(item.matchId)) {
           byMatchId.set(item.matchId, item);
+        }
+      }
+      for (const up of res.upcoming) {
+        if (up.matchId && !upcomingById.has(up.matchId)) {
+          upcomingById.set(up.matchId, up);
         }
       }
     };
 
     // 1. Primary competition schedule
-    addMatches(await fetchScheduleEventsForSlug(competition.espnSlug, teamId, competition.shortName));
+    addScheduleRes(await fetchScheduleEventsForSlug(competition.espnSlug, teamId, competition.shortName));
 
     // 2. If Cup or sparse (< 6 completed), query ESPN all-competitions schedule
     if (byMatchId.size < 6) {
-      addMatches(await fetchScheduleEventsForSlug('all', teamId, competition.shortName));
+      addScheduleRes(await fetchScheduleEventsForSlug('all', teamId, competition.shortName));
     }
 
     // 3. If still < 6 (e.g. Bayern in `all`), resolve team's default domestic league slug
@@ -946,7 +1099,7 @@ export async function fetchTeamHistory(
           const teamJson = await teamResp.json();
           const defSlug = String(teamJson?.team?.defaultLeague?.slug ?? '').trim();
           if (defSlug && defSlug !== competition.espnSlug) {
-            addMatches(await fetchScheduleEventsForSlug(defSlug, teamId, defSlug.toUpperCase()));
+            addScheduleRes(await fetchScheduleEventsForSlug(defSlug, teamId, defSlug.toUpperCase()));
           }
         }
       } catch {
@@ -1010,6 +1163,10 @@ export async function fetchTeamHistory(
     const awayMatches = recent.filter((m) => !m.isHome);
     const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
 
+    const upcomingSorted = Array.from(upcomingById.values())
+      .sort((a, b) => a.dateEpochMs - b.dateEpochMs)
+      .slice(0, 3);
+
     const profile: TeamHistoricalProfile = {
       teamId,
       teamName,
@@ -1031,7 +1188,8 @@ export async function fetchTeamHistory(
       missingNote:
         avgCorners != null
           ? `Promedios completos desde ${recent.length}P oficiales y estadísticas reales recientes (córners/remates/tarjetas).`
-          : 'El calendario histórico de ESPN provee goles, últimos 5/10 y localía/visita; abre la ficha del partido para cargar boxscores detallados.'
+          : 'El calendario histórico de ESPN provee goles, últimos 5/10 y localía/visita; abre la ficha del partido para cargar boxscores detallados.',
+      upcomingFixtures: upcomingSorted
     };
     teamHistoryMemoryCache.set(cacheKey, { fetchedAt: Date.now(), profile });
     return profile;
@@ -1042,15 +1200,20 @@ export async function fetchTeamHistory(
 
 export async function fetchTeamHistoriesForMatches(
   matches: MatchSnapshot[],
-  maxMatches: number = 30
+  maxMatches: number = 40
 ): Promise<Record<string, { home: TeamHistoricalProfile | null; away: TeamHistoricalProfile | null }>> {
   const targets = matches
     .filter((m) => m.status !== 'FINISHED' && m.status !== 'POSTPONED')
+    .sort((a, b) => {
+      const aLive = a.status === 'LIVE' || a.status === 'HALFTIME' ? 0 : 1;
+      const bLive = b.status === 'LIVE' || b.status === 'HALFTIME' ? 0 : 1;
+      return aLive - bLive || a.startTimeEpochMs - b.startTimeEpochMs;
+    })
     .slice(0, maxMatches);
   const out: Record<string, { home: TeamHistoricalProfile | null; away: TeamHistoricalProfile | null }> = {};
   await Promise.all(
     targets.map(async (m, idx) => {
-      const enrichBoxes = idx < 10;
+      const enrichBoxes = idx < 12;
       const [home, away] = await Promise.all([
         fetchTeamHistory(m.competition, m.homeTeamId, m.homeTeamName, 10, enrichBoxes),
         fetchTeamHistory(m.competition, m.awayTeamId, m.awayTeamName, 10, enrichBoxes)

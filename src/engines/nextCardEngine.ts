@@ -467,6 +467,9 @@ export function analyzeNextCard(
       `El marcador ajustado (${homeGoals}-${awayGoals}) en tramo decisivo eleva el riesgo de faltas tácticas.`
     );
   }
+  if (ctxAdj.cardsDrivers.length > 0) {
+    parts.push(`Contexto: ${ctxAdj.cardsDrivers[0]}.`);
+  }
 
   const indicators: CardIndicatorItem[] = [
     { label: 'Faltas últimos 10 min', value: fouls10Value, isAvailable: foulDelta10 != null || hasFouls },

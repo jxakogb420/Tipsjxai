@@ -14,6 +14,7 @@ import com.example.data.remote.FeedDiagnostics
 import com.example.data.remote.SportsDataRepository
 import com.example.domain.engine.NextCardPredictionEngine
 import com.example.domain.engine.ProbabilitySurgeDetector
+import com.example.domain.engine.SituationalContextEngine
 import com.example.domain.engine.StatisticalPredictionEngine
 import com.example.domain.model.*
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -30,11 +31,19 @@ sealed interface FirestoreStreamState<out T> {
     data class Error(val message: String) : FirestoreStreamState<Nothing>
 }
 
+enum class MatchStatusFilter(val label: String) {
+    ALL("Todos"),
+    SCHEDULED("Próximos"),
+    LIVE("En Vivo"),
+    FINISHED("Finalizados")
+}
+
 data class MatchFilters(
     val selectedCountry: String = "Todos",
     val selectedCompetitionId: String? = null,
     val teamQuery: String = "",
     val dateWindow: DateWindowFilter = DateWindowFilter.TODAY,
+    val statusFilter: MatchStatusFilter = MatchStatusFilter.ALL,
     val liveOnly: Boolean = false,
     val knockoutOnly: Boolean = false,
     val postponedOnly: Boolean = false
@@ -45,9 +54,11 @@ data class MatchDetailState(
     val isLoadingDetail: Boolean = false,
     val halfFilter: HalfFilter = HalfFilter.FULL_MATCH,
     val radarWindow: PredictionWindow = PredictionWindow.MIN_5,
+    val contextReport: MatchContextReport? = null,
     val nextCardForecast: NextCardForecast? = null,
     val radarPredictions: List<RadarPrediction> = emptyList(),
     val markets: List<MarketAnalysis> = emptyList(),
+    val allMarkets: List<MarketAnalysis> = emptyList(),
     val valueBets: List<ValueBetOpportunity> = emptyList(),
     val alerts: List<MomentumAlert> = emptyList(),
     val homeHistory: TeamHistoricalProfile? = null,
@@ -91,6 +102,8 @@ class RadarMainViewModel(
 
     private val _historiesByMatchId =
         MutableStateFlow<Map<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>>>(emptyMap())
+    val historiesByMatchId: StateFlow<Map<String, Pair<TeamHistoricalProfile?, TeamHistoricalProfile?>>> =
+        _historiesByMatchId.asStateFlow()
 
     private val _isLoadingHistory = MutableStateFlow(false)
     val isLoadingHistory: StateFlow<Boolean> = _isLoadingHistory.asStateFlow()
@@ -98,21 +111,47 @@ class RadarMainViewModel(
     val diagnostics: StateFlow<FeedDiagnostics> = sportsRepository.diagnostics
     val allMatches: StateFlow<List<MatchSnapshot>> = sportsRepository.matches
 
+    val upcomingMatches: StateFlow<List<MatchSnapshot>> = allMatches
+        .map { matches ->
+            matches.filter { it.status == MatchStatus.SCHEDULED }
+                .sortedBy { it.startTimeEpochMs }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val filteredMatches: StateFlow<List<MatchSnapshot>> = combine(
         allMatches,
         _filters
     ) { matches, f ->
+        fun statusPriority(status: MatchStatus): Int = when (status) {
+            MatchStatus.LIVE -> 0
+            MatchStatus.HALFTIME -> 1
+            MatchStatus.SCHEDULED -> 2
+            MatchStatus.FINISHED -> 3
+            MatchStatus.POSTPONED -> 4
+        }
         matches.filter { m ->
             val countryOk = f.selectedCountry == "Todos" || m.competition.country == f.selectedCountry
             val compOk = f.selectedCompetitionId == null || m.competition.id == f.selectedCompetitionId
             val teamOk = f.teamQuery.isBlank() ||
                 m.homeTeamName.contains(f.teamQuery, ignoreCase = true) ||
-                m.awayTeamName.contains(f.teamQuery, ignoreCase = true)
+                m.awayTeamName.contains(f.teamQuery, ignoreCase = true) ||
+                m.competition.name.contains(f.teamQuery, ignoreCase = true)
+            val statusOk = when (f.statusFilter) {
+                MatchStatusFilter.ALL -> true
+                MatchStatusFilter.SCHEDULED -> m.status == MatchStatus.SCHEDULED
+                MatchStatusFilter.LIVE -> m.status == MatchStatus.LIVE || m.status == MatchStatus.HALFTIME
+                MatchStatusFilter.FINISHED -> m.status == MatchStatus.FINISHED
+            }
             val liveOk = !f.liveOnly || m.status == MatchStatus.LIVE || m.status == MatchStatus.HALFTIME
             val koOk = !f.knockoutOnly || m.isKnockout
             val postOk = !f.postponedOnly || m.status == MatchStatus.POSTPONED
-            countryOk && compOk && teamOk && liveOk && koOk && postOk
-        }
+            countryOk && compOk && teamOk && statusOk && liveOk && koOk && postOk
+        }.sortedWith(
+            compareBy<MatchSnapshot> { statusPriority(it.status) }
+                .thenBy {
+                    if (it.status == MatchStatus.FINISHED) -it.startTimeEpochMs else it.startTimeEpochMs
+                }
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val liveCardForecasts: StateFlow<List<NextCardForecast>> = combine(
@@ -162,23 +201,35 @@ class RadarMainViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val allMarketAnalyses: StateFlow<List<MarketAnalysis>> = combine(
+    val liveMatches: StateFlow<List<MatchSnapshot>> = allMatches
+        .map { matches ->
+            matches.filter { it.status == MatchStatus.LIVE || it.status == MatchStatus.HALFTIME }
+                .sortedWith(compareByDescending<MatchSnapshot> { it.status == MatchStatus.LIVE }.thenByDescending { it.minute })
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val picksIa: StateFlow<List<MarketAnalysis>> = combine(
         allMatches,
         _historiesByMatchId
     ) { matches, histories ->
-        matches.filter { it.status != MatchStatus.FINISHED && it.status != MatchStatus.POSTPONED }
-            .sortedBy { if (it.status == MatchStatus.LIVE || it.status == MatchStatus.HALFTIME) 0 else 1 }
-            .take(35)
-            .flatMap { m ->
-                val pair = histories[m.id]
-                val raw = StatisticalPredictionEngine.analyzeMarkets(m, pair?.first, pair?.second)
-                StatisticalPredictionEngine.selectSmartMatchPicks(raw, maxPicks = 4)
-            }
-            .sortedWith(
-                compareByDescending<MarketAnalysis> { it.modelProbability }
-                    .thenByDescending { it.expectedValue ?: -1.0 }
-            )
+        StatisticalPredictionEngine.selectPicksIa(matches, histories, maxPerMatch = 3)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val radarDeValor: StateFlow<List<ValueBetOpportunity>> = combine(
+        allMatches,
+        _historiesByMatchId
+    ) { matches, histories ->
+        StatisticalPredictionEngine.buildRadarDeValor(matches, histories)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val top10Trends: StateFlow<List<DailyTeamTrend>> = combine(
+        allMatches,
+        _historiesByMatchId
+    ) { matches, histories ->
+        StatisticalPredictionEngine.computeTop10TeamTrends(matches, histories)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val allMarketAnalyses: StateFlow<List<MarketAnalysis>> = picksIa
 
     val allValueBets: StateFlow<List<ValueBetOpportunity>> = combine(
         allMatches,
@@ -342,7 +393,7 @@ class RadarMainViewModel(
             )
             val currentMatches = allMatches.value
             if (currentMatches.isNotEmpty()) {
-                val preloaded = sportsRepository.preloadHistoriesForMatches(currentMatches, maxMatches = 30)
+                val preloaded = sportsRepository.preloadHistoriesForMatches(currentMatches, maxMatches = 40)
                 if (preloaded.isNotEmpty()) {
                     _historiesByMatchId.update { it + preloaded }
                 }
@@ -435,39 +486,36 @@ class RadarMainViewModel(
         awayHist: TeamHistoricalProfile?
     ) {
         val window = _detailState.value.radarWindow
+        val contextReport = SituationalContextEngine.evaluateMatchContext(match, homeHist, awayHist)
         val nextCardForecast = if (match.status == MatchStatus.LIVE || match.status == MatchStatus.HALFTIME) {
             NextCardPredictionEngine.analyzeNextCard(
                 match = match,
                 window = window,
                 recentSnapshots = match.timeline,
                 homeHistory = homeHist,
-                awayHistory = awayHist
+                awayHistory = awayHist,
+                contextReport = contextReport
             )
         } else null
         val radar = StatisticalPredictionEngine.generateRadarPredictions(match, window, match.timeline)
         val rawMarkets = StatisticalPredictionEngine.analyzeMarkets(match, homeHist, awayHist)
         val markets = StatisticalPredictionEngine.selectSmartMatchPicks(rawMarkets, maxPicks = 4)
             .sortedByDescending { it.modelProbability }
-        val valueBets = StatisticalPredictionEngine.detectValueBets(match, rawMarkets)
-            .filter {
-                it.confidence != ConfidenceLevel.BAJA &&
-                    StatisticalPredictionEngine.isAboveMinHitRate(it.modelProbability) &&
-                    it.realDecimalOdds >= StatisticalPredictionEngine.MIN_MARKET_ODDS
-            }
-            .sortedWith(
-                compareByDescending<ValueBetOpportunity> { it.isConfirmedValueBet }
-                    .thenByDescending { it.expectedValue }
-                    .thenByDescending { it.modelProbability }
-            )
+        val valueBets = StatisticalPredictionEngine.buildRadarDeValor(
+            matches = listOf(match),
+            historiesByMatchId = mapOf(match.id to (homeHist to awayHist))
+        )
         val alerts = StatisticalPredictionEngine.detectMomentumAlerts(match, match.timeline)
 
         _detailState.update {
             it.copy(
                 match = match,
                 isLoadingDetail = false,
+                contextReport = contextReport,
                 nextCardForecast = nextCardForecast,
                 radarPredictions = radar,
                 markets = markets,
+                allMarkets = rawMarkets,
                 valueBets = valueBets,
                 alerts = alerts,
                 homeHistory = homeHist,
