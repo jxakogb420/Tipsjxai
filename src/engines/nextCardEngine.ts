@@ -2,6 +2,7 @@ import {
   CardIndicatorItem,
   CardWindowProbabilities,
   ConfidenceLevel,
+  MatchContextReport,
   MatchEvent,
   MatchSnapshot,
   MatchTimePoint,
@@ -14,6 +15,7 @@ import {
   TeamHistoricalProfile,
   TeamSide
 } from '../types/radar';
+import { evaluateMatchContext } from './situationalContextEngine';
 
 const BASE_TEAM_CARD_RATE_PER_MIN = 0.022;
 const WINDOWS: PredictionWindow[] = [3, 5, 10, 15];
@@ -158,8 +160,10 @@ export function analyzeNextCard(
   window: PredictionWindow,
   recentSnapshots: MatchTimePoint[],
   homeHistory?: TeamHistoricalProfile | null,
-  awayHistory?: TeamHistoricalProfile | null
+  awayHistory?: TeamHistoricalProfile | null,
+  contextReport?: MatchContextReport | null
 ): NextCardForecast {
+  const ctxAdj = contextReport ?? evaluateMatchContext(match, homeHistory, awayHistory);
   const matchTitle = `${match.homeShortName} vs ${match.awayShortName}`;
   const dedupEvents = deduplicateMatchEvents(match.events);
   const bookedPlayers = extractBookedPlayersFromEvents(match, dedupEvents);
@@ -338,6 +342,8 @@ export function analyzeNextCard(
   const hCardMomZ = Math.min(0.45, (homeYellows ?? 0) * 0.06 + recentCards10Home * 0.15);
   const aCardMomZ = Math.min(0.45, (awayYellows ?? 0) * 0.06 + recentCards10Away * 0.15);
 
+  const ctxCardLog = Math.log(clamp(ctxAdj.cardsMultiplier, 0.78, 1.35)) * 0.55;
+
   const etaHome =
     0.36 * hFoulZ +
     homeAccel.logBoost +
@@ -347,7 +353,8 @@ export function analyzeNextCard(
     minuteHazardZ +
     homeTrailingPressure +
     hCardMomZ +
-    priorHomeZ;
+    priorHomeZ +
+    ctxCardLog;
 
   const etaAway =
     0.36 * aFoulZ +
@@ -358,7 +365,8 @@ export function analyzeNextCard(
     minuteHazardZ +
     awayTrailingPressure +
     aCardMomZ +
-    priorAwayZ;
+    priorAwayZ +
+    ctxCardLog;
 
   const lambdaHome = BASE_TEAM_CARD_RATE_PER_MIN * Math.exp(clamp(etaHome, -1.15, 1.35));
   const lambdaAway = BASE_TEAM_CARD_RATE_PER_MIN * Math.exp(clamp(etaAway, -1.15, 1.35));

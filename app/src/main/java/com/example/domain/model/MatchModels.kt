@@ -131,6 +131,43 @@ data class SeasonRecord(
     val losses: Int
 )
 
+enum class AbsencePosition {
+    GOALKEEPER,
+    DEFENSE,
+    MIDFIELD,
+    ATTACK,
+    UNKNOWN
+}
+
+data class AbsenceEntry(
+    val playerName: String,
+    val position: AbsencePosition,
+    val status: String
+)
+
+data class TeamAvailabilityContext(
+    val confirmedFormation: String? = null,
+    val lineupConfirmed: Boolean = false,
+    val startersCount: Int = 0,
+    val absences: List<AbsenceEntry> = emptyList()
+)
+
+data class VenueContext(
+    val name: String? = null,
+    val city: String? = null,
+    val country: String? = null,
+    val isArtificialTurf: Boolean? = null,
+    val attendance: Int? = null,
+    val weatherNote: String? = null
+)
+
+data class UpcomingFixtureSummary(
+    val matchId: String,
+    val dateEpochMs: Long,
+    val competitionName: String,
+    val isHigherPriorityCup: Boolean
+)
+
 data class MatchSnapshot(
     val id: String,
     val competition: CompetitionInfo,
@@ -169,6 +206,12 @@ data class MatchSnapshot(
     val homeFormSummary: String? = null,
     val awayFormSummary: String? = null,
     val venueName: String? = null,
+    val venueContext: VenueContext? = null,
+    val homeLeagueRank: Int? = null,
+    val awayLeagueRank: Int? = null,
+    val tieAggregateNote: String? = null,
+    val homeAvailability: TeamAvailabilityContext? = null,
+    val awayAvailability: TeamAvailabilityContext? = null,
     val headToHeadSummary: String? = null,
     val absencesNote: String? = null
 )
@@ -184,7 +227,8 @@ data class HistoricalMatchSummary(
     val cornersFor: Int?,
     val shotsFor: Int?,
     val shotsOnTargetFor: Int?,
-    val cardsFor: Int?
+    val cardsFor: Int?,
+    val eventEpochMs: Long? = null
 )
 
 data class TeamHistoricalProfile(
@@ -206,5 +250,6 @@ data class TeamHistoricalProfile(
     val avgShotsOnTarget: Double?,
     val avgCards: Double?,
     val dataSource: DataProviderSource,
-    val missingNote: String?
+    val missingNote: String?,
+    val upcomingFixtures: List<UpcomingFixtureSummary> = emptyList()
 )

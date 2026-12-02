@@ -16,6 +16,7 @@ import {
   ValueRadarCategory
 } from '../types/radar';
 import { analyzeNextCard, detectDisciplinaryAlerts } from './nextCardEngine';
+import { evaluateMatchContext } from './situationalContextEngine';
 
 export const MIN_VALUE_BET_EV = 0.03;
 export const MIN_MARKET_ODDS = 1.5;
@@ -536,6 +537,7 @@ export function analyzeMarkets(
   homeHistory?: TeamHistoricalProfile | null,
   awayHistory?: TeamHistoricalProfile | null
 ): MarketAnalysis[] {
+  const contextReport = evaluateMatchContext(match, homeHistory, awayHistory);
   const matchTitle = `${match.homeShortName} vs ${match.awayShortName}`;
   const compName = match.competition.name;
   const isLive = match.status === 'LIVE' || match.status === 'HALFTIME';
@@ -619,8 +621,16 @@ export function analyzeMarkets(
         ? (1 - wLive) * preMatchAwayGoals + wLive * liveRateA
         : liveRateA ?? preMatchAwayGoals ?? 0;
 
-    const expRemH = clamp(rate90H * (remaining / 90) * koFactor, 0.04, 4.5);
-    const expRemA = clamp(rate90A * (remaining / 90) * koFactor, 0.04, 4.5);
+    const expRemH = clamp(
+      rate90H * (remaining / 90) * koFactor * contextReport.homeGoalMultiplier,
+      0.04,
+      4.5
+    );
+    const expRemA = clamp(
+      rate90A * (remaining / 90) * koFactor * contextReport.awayGoalMultiplier,
+      0.04,
+      4.5
+    );
     const expRemTotal = expRemH + expRemA;
     const projTotalGoals = hg + ag + expRemTotal;
     const projHomeGoals = hg + expRemH;
@@ -1223,8 +1233,8 @@ export function analyzeMarkets(
           ? liveACor90
           : histACor ?? 0;
 
-    const expRemCorH = rateH90 * (remaining / 90);
-    const expRemCorA = rateA90 * (remaining / 90);
+    const expRemCorH = rateH90 * (remaining / 90) * contextReport.cornersMultiplier;
+    const expRemCorA = rateA90 * (remaining / 90) * contextReport.cornersMultiplier;
     const expRemCorTotal = Math.max(0.1, expRemCorH + expRemCorA);
     const projCorTotal = curCorTotal + expRemCorTotal;
     const projCorH = curCorH + expRemCorH;
@@ -1477,8 +1487,8 @@ export function analyzeMarkets(
           ? (curSA / elapsed) * 90
           : histSA ?? 0;
 
-    const expRemSH = Math.max(0.2, rateSH90 * (remaining / 90));
-    const expRemSA = Math.max(0.2, rateSA90 * (remaining / 90));
+    const expRemSH = Math.max(0.2, rateSH90 * (remaining / 90) * contextReport.shotsMultiplier);
+    const expRemSA = Math.max(0.2, rateSA90 * (remaining / 90) * contextReport.shotsMultiplier);
     const expRemSTotal = expRemSH + expRemSA;
     const projSTotal = curSTotal + expRemSTotal;
     const projSH = curSH + expRemSH;
@@ -1640,8 +1650,8 @@ export function analyzeMarkets(
           ? (curSotA / elapsed) * 90
           : histSotA ?? 0;
 
-    const expRemSotH = Math.max(0.1, rateSotH90 * (remaining / 90));
-    const expRemSotA = Math.max(0.1, rateSotA90 * (remaining / 90));
+    const expRemSotH = Math.max(0.1, rateSotH90 * (remaining / 90) * contextReport.shotsMultiplier);
+    const expRemSotA = Math.max(0.1, rateSotA90 * (remaining / 90) * contextReport.shotsMultiplier);
     const expRemSotTotal = expRemSotH + expRemSotA;
     const projSotTotal = curSotTotal + expRemSotTotal;
     const projSotH = curSotH + expRemSotH;
@@ -1829,8 +1839,8 @@ export function analyzeMarkets(
           ? liveRateA90
           : awayHistory?.avgCards ?? 0;
 
-    const expRemCH = Math.max(0.08, rateCH90 * (remaining / 90));
-    const expRemCA = Math.max(0.08, rateCA90 * (remaining / 90));
+    const expRemCH = Math.max(0.08, rateCH90 * (remaining / 90) * contextReport.cardsMultiplier);
+    const expRemCA = Math.max(0.08, rateCA90 * (remaining / 90) * contextReport.cardsMultiplier);
     const expRemCTotal = expRemCH + expRemCA;
     const projCTotal = curCards + expRemCTotal;
     const projCH = curCardsH + expRemCH;

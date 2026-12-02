@@ -247,4 +247,33 @@ data class ProbabilitySurgeEvent(
     val detectedAtMs: Long
 )
 
+data class MatchContextAdjustments(
+    val goalsHomeMultiplier: Double = 1.0,
+    val goalsAwayMultiplier: Double = 1.0,
+    val cornersMultiplier: Double = 1.0,
+    val shotsMultiplier: Double = 1.0,
+    val cardsMultiplier: Double = 1.0,
+    val homeStrengthLogitShift: Double = 0.0,
+    val riskWarnings: List<String> = emptyList(),
+    val cardsDrivers: List<String> = emptyList()
+)
+
+data class MatchContextReport(
+    val isDerbyOrRivalry: Boolean,
+    val dataCompletenessPct: Int,
+    val competitionProfileLabel: String,
+    val homeFormSummaryLabel: String,
+    val awayFormSummaryLabel: String,
+    val venueHomeAdvantageLabel: String,
+    val refereeSummaryLabel: String,
+    val lineupsAvailabilityLabel: String,
+    val tacticalMatchupLabel: String,
+    val scheduleFatigueLabel: String,
+    val specialContextLabel: String,
+    val relevantDrivers: List<String>,
+    val missingContextNotes: List<String>,
+    val marketAdjustments: MatchContextAdjustments
+)
+
+
 

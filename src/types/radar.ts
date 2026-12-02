@@ -130,6 +130,60 @@ export interface MatchTimePoint {
   awayCards?: number | null;
 }
 
+export type AbsencePosition = 'GOALKEEPER' | 'DEFENSE' | 'MIDFIELD' | 'ATTACK' | 'UNKNOWN';
+
+export interface AbsenceEntry {
+  playerName: string;
+  position: AbsencePosition;
+  status: string;
+}
+
+export interface TeamAvailabilityContext {
+  confirmedFormation?: string | null;
+  lineupConfirmed: boolean;
+  startersCount: number;
+  absences: AbsenceEntry[];
+}
+
+export interface VenueContext {
+  name?: string | null;
+  city?: string | null;
+  country?: string | null;
+  isArtificialTurf?: boolean | null;
+  attendance?: number | null;
+  weatherNote?: string | null;
+}
+
+export interface UpcomingFixtureSummary {
+  matchId: string;
+  dateEpochMs: number;
+  competitionName: string;
+  isHigherPriorityCup: boolean;
+}
+
+export interface MatchContextReport {
+  isDerbyOrRivalry: boolean;
+  dataCompletenessPct: number;
+  competitionProfileLabel: string;
+  homeFormSummaryLabel: string;
+  awayFormSummaryLabel: string;
+  venueHomeAdvantageLabel: string;
+  refereeSummaryLabel: string;
+  lineupsAvailabilityLabel: string;
+  tacticalMatchupLabel: string;
+  scheduleFatigueLabel: string;
+  specialContextLabel: string;
+  relevantDrivers: string[];
+  missingContextNotes: string[];
+  goalsMultiplier: number;
+  homeGoalMultiplier: number;
+  awayGoalMultiplier: number;
+  cornersMultiplier: number;
+  shotsMultiplier: number;
+  cardsMultiplier: number;
+  cardsDrivers: string[];
+}
+
 export interface MatchSnapshot {
   id: string;
   competition: CompetitionInfo;
@@ -168,6 +222,12 @@ export interface MatchSnapshot {
   homeRecord?: { wins: number; draws: number; losses: number } | null;
   awayRecord?: { wins: number; draws: number; losses: number } | null;
   venueName?: string | null;
+  venueContext?: VenueContext | null;
+  homeLeagueRank?: number | null;
+  awayLeagueRank?: number | null;
+  tieAggregateNote?: string | null;
+  homeAvailability?: TeamAvailabilityContext | null;
+  awayAvailability?: TeamAvailabilityContext | null;
   headToHeadSummary?: string | null;
   absencesNote?: string | null;
 }
@@ -184,6 +244,7 @@ export interface HistoricalMatchSummary {
   shotsFor?: number | null;
   shotsOnTargetFor?: number | null;
   cardsFor?: number | null;
+  eventEpochMs?: number | null;
 }
 
 export interface TeamHistoricalProfile {
@@ -206,6 +267,7 @@ export interface TeamHistoricalProfile {
   avgCards?: number | null;
   dataSource: DataProviderSource;
   missingNote?: string | null;
+  upcomingFixtures?: UpcomingFixtureSummary[];
 }
 
 export type PredictionWindow = 3 | 5 | 10 | 15;
@@ -472,6 +534,7 @@ export interface MatchFilters {
 
 export type AppRoute =
   | 'live'
+  | 'matches'
   | 'picks'
   | 'value_radar'
   | 'top10'

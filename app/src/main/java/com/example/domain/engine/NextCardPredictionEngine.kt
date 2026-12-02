@@ -31,8 +31,10 @@ object NextCardPredictionEngine {
         window: PredictionWindow,
         recentSnapshots: List<MatchTimePoint>,
         homeHistory: TeamHistoricalProfile? = null,
-        awayHistory: TeamHistoricalProfile? = null
+        awayHistory: TeamHistoricalProfile? = null,
+        contextReport: MatchContextReport? = null
     ): NextCardForecast {
+        val ctxAdj = contextReport ?: SituationalContextEngine.evaluateMatchContext(match, homeHistory, awayHistory)
         val matchTitle = "${match.homeShortName} vs ${match.awayShortName}"
         val dedupEvents = deduplicateMatchEvents(match.events)
         val bookedPlayers = extractBookedPlayersFromEvents(match, dedupEvents)
@@ -196,6 +198,8 @@ object NextCardPredictionEngine {
         val hCardMomentumZ = ((homeYellows ?: 0) * 0.06 + (recentCardsLast10Home * 0.15)).coerceAtMost(0.45)
         val aCardMomentumZ = ((awayYellows ?: 0) * 0.06 + (recentCardsLast10Away * 0.15)).coerceAtMost(0.45)
 
+        val ctxCardLog = ln(ctxAdj.marketAdjustments.cardsMultiplier.coerceIn(0.78, 1.35)) * 0.55
+
         val etaHome = (0.36 * hFoulZ) +
             homeAccel.logBoost +
             zRef +
@@ -204,7 +208,8 @@ object NextCardPredictionEngine {
             minuteHazardZ +
             homeTrailingPressure +
             hCardMomentumZ +
-            priorHomeZ
+            priorHomeZ +
+            ctxCardLog
 
         val etaAway = (0.36 * aFoulZ) +
             awayAccel.logBoost +
@@ -214,7 +219,8 @@ object NextCardPredictionEngine {
             minuteHazardZ +
             awayTrailingPressure +
             aCardMomentumZ +
-            priorAwayZ
+            priorAwayZ +
+            ctxCardLog
 
         val lambdaHome = BASE_TEAM_CARD_RATE_PER_MIN * exp(etaHome.coerceIn(-1.15, 1.35))
         val lambdaAway = BASE_TEAM_CARD_RATE_PER_MIN * exp(etaAway.coerceIn(-1.15, 1.35))

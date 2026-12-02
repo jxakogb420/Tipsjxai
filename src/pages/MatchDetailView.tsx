@@ -105,85 +105,6 @@ const CompactMarketCard: React.FC<{
         )}
       </div>
 
-      {/* Contexto situacional (10 factores) */}
-      <div className="card" style={{ borderColor: 'rgba(56, 189, 248, 0.3)' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 8,
-            flexWrap: 'wrap',
-            marginBottom: 10
-          }}
-        >
-          <div className="display" style={{ fontSize: 15, fontWeight: 700 }}>
-            Contexto situacional (10 factores)
-          </div>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {contextReport.isDerbyOrRivalry && (
-              <span className="pill" style={{ background: 'var(--deep-amber)', color: 'var(--amber)' }}>
-                DERBI / RIVALIDAD
-              </span>
-            )}
-            <span
-              className="pill"
-              style={{
-                background: contextReport.dataCompletenessPct >= 60 ? 'var(--deep-emerald)' : 'var(--elevated)',
-                color: contextReport.dataCompletenessPct >= 60 ? 'var(--neon-green)' : 'var(--cyan)'
-              }}
-            >
-              {contextReport.dataCompletenessPct}% cobertura contextual
-            </span>
-          </div>
-        </div>
-
-        <div className="cards-grid-2" style={{ gap: 8 }}>
-          {[
-            { label: 'Competición', value: contextReport.competitionProfileLabel },
-            { label: `Forma ${match.homeShortName}`, value: contextReport.homeFormSummaryLabel },
-            { label: `Forma ${match.awayShortName}`, value: contextReport.awayFormSummaryLabel },
-            { label: 'Cancha y localía', value: contextReport.venueHomeAdvantageLabel },
-            { label: 'Árbitro', value: contextReport.refereeSummaryLabel },
-            { label: 'Alineaciones y bajas', value: contextReport.lineupsAvailabilityLabel },
-            { label: 'Encaje táctico', value: contextReport.tacticalMatchupLabel },
-            { label: 'Calendario y fatiga', value: contextReport.scheduleFatigueLabel },
-            { label: 'Contexto especial', value: contextReport.specialContextLabel }
-          ].map((item) => (
-            <div
-              key={item.label}
-              style={{
-                padding: '7px 10px',
-                borderRadius: 8,
-                background: 'var(--pitch)',
-                border: '1px solid var(--border)'
-              }}
-            >
-              <div className="mono" style={{ fontSize: 10, color: 'var(--cyan)' }}>
-                {item.label}
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--crisp-white)', marginTop: 2 }}>
-                {item.value}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {contextReport.relevantDrivers.length > 0 && (
-          <ul style={{ margin: '10px 0 0', paddingLeft: 18, fontSize: 12, color: 'var(--slate)' }}>
-            {contextReport.relevantDrivers.slice(0, 5).map((d, idx) => (
-              <li key={idx}>{d}</li>
-            ))}
-          </ul>
-        )}
-
-        {contextReport.missingContextNotes.length > 0 && (
-          <div style={{ marginTop: 8, fontSize: 11, color: 'var(--amber)' }}>
-            No confirmado / N/D: {contextReport.missingContextNotes.join(' • ')}
-          </div>
-        )}
-      </div>
-
       {market.statisticalDrivers.length > 0 && (
         <div style={{ marginTop: 8, fontSize: 12, color: 'var(--slate)' }}>
           {market.statisticalDrivers[0]}
@@ -391,6 +312,85 @@ export const MatchDetailView: React.FC<{
             )}
             {match.headToHeadSummary && <div>{match.headToHeadSummary}</div>}
             {match.absencesNote && <div style={{ color: 'var(--amber)' }}>Bajas: {match.absencesNote}</div>}
+          </div>
+        )}
+      </div>
+
+      {/* Contexto situacional (10 factores) */}
+      <div className="card" style={{ borderColor: 'rgba(56, 189, 248, 0.3)' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+            marginBottom: 10
+          }}
+        >
+          <div className="display" style={{ fontSize: 15, fontWeight: 700 }}>
+            Contexto situacional (10 factores)
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {contextReport.isDerbyOrRivalry && (
+              <span className="pill" style={{ background: 'var(--deep-amber)', color: 'var(--amber)' }}>
+                DERBI / RIVALIDAD
+              </span>
+            )}
+            <span
+              className="pill"
+              style={{
+                background: contextReport.dataCompletenessPct >= 60 ? 'var(--deep-emerald)' : 'var(--elevated)',
+                color: contextReport.dataCompletenessPct >= 60 ? 'var(--neon-green)' : 'var(--cyan)'
+              }}
+            >
+              {contextReport.dataCompletenessPct}% cobertura contextual
+            </span>
+          </div>
+        </div>
+
+        <div className="cards-grid-2" style={{ gap: 8 }}>
+          {[
+            { label: 'Competición', value: contextReport.competitionProfileLabel },
+            { label: `Forma ${match.homeShortName}`, value: contextReport.homeFormSummaryLabel },
+            { label: `Forma ${match.awayShortName}`, value: contextReport.awayFormSummaryLabel },
+            { label: 'Cancha y localía', value: contextReport.venueHomeAdvantageLabel },
+            { label: 'Árbitro', value: contextReport.refereeSummaryLabel },
+            { label: 'Alineaciones y bajas', value: contextReport.lineupsAvailabilityLabel },
+            { label: 'Encaje táctico', value: contextReport.tacticalMatchupLabel },
+            { label: 'Calendario y fatiga', value: contextReport.scheduleFatigueLabel },
+            { label: 'Contexto especial', value: contextReport.specialContextLabel }
+          ].map((item: { label: string; value: string }) => (
+            <div
+              key={item.label}
+              style={{
+                padding: '7px 10px',
+                borderRadius: 8,
+                background: 'var(--pitch)',
+                border: '1px solid var(--border)'
+              }}
+            >
+              <div className="mono" style={{ fontSize: 10, color: 'var(--cyan)' }}>
+                {item.label}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--crisp-white)', marginTop: 2 }}>
+                {item.value}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {contextReport.relevantDrivers.length > 0 && (
+          <ul style={{ margin: '10px 0 0', paddingLeft: 18, fontSize: 12, color: 'var(--slate)' }}>
+            {contextReport.relevantDrivers.slice(0, 5).map((d: string, idx: number) => (
+              <li key={idx}>{d}</li>
+            ))}
+          </ul>
+        )}
+
+        {contextReport.missingContextNotes.length > 0 && (
+          <div style={{ marginTop: 8, fontSize: 11, color: 'var(--amber)' }}>
+            No confirmado / N/D: {contextReport.missingContextNotes.join(' • ')}
           </div>
         )}
       </div>

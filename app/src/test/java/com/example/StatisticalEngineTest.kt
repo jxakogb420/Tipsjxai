@@ -582,7 +582,9 @@ class StatisticalEngineTest {
             country = "Europa",
             tier = CompetitionTier.BIG_FIVE_LEAGUE,
             espnSlug = "custom.1",
-            isKnockout = false
+            apiFootballId = 0,
+            oddsApiSportKey = null,
+            isKnockoutDefault = false
         )
         val match = makeMatch("ref_null", neutralComp, MatchStatus.SCHEDULED, 0, "Team A", "Team B")
         val report = com.example.domain.engine.SituationalContextEngine.evaluateMatchContext(match, null, null)
